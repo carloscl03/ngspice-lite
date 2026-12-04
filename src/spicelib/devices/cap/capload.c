@@ -304,14 +304,7 @@ CAPload(GENmodel *inModel, CKTcircuit *ckt)
                 double t0 = cl_trace ? cl_now() : 0, t1;
                 int t;
                 if (!cst.valid || cst.nthreads != T || cst.ninst != model->CAPinstCount)
-                {
-                    static int ct_trace = -1;
-                    double c0;
-                    if (ct_trace < 0) ct_trace = getenv("NGSPICE_TABLETRACE") != NULL;
-                    c0 = ct_trace ? cl_now() : 0;
                     cap_tables_build(model, ckt, T);
-                    if (ct_trace) fprintf(stderr, "TABLE cap build T=%d inst=%d: %.1f ms\n", T, model->CAPinstCount, 1e3 * (cl_now() - c0));
-                }
                 j.inst = model->CAPinstArray; j.ckt = ckt; j.cond1 = cond1; j.T = T;
                 ngpool_run_chunk(T, CAPfuseItem, &j, 1);
                 for (t = 0; t < T; t++)

@@ -5573,26 +5573,13 @@ void BSIM4v5StampTablesInvalidate(void)
 static inline double **inst_ptr(BSIM4v5instance *h, int k) { return (double **)((char *)h + bsim4v5_ptr_off[k]); }
 static inline double **inst_red(BSIM4v5instance *h, int k) { return (double **)((char *)h + bsim4v5_red_off[k]); }
 
-/* gpu-experimental: NGSPICE_TABLETRACE=1 times every build of the
-   per-thread stamp tables, pass by pass (num_threads=auto switches T) */
-static double tb_now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double) ts.tv_sec + 1e-9 * (double) ts.tv_nsec;
-}
-static int tb_trace = -1;
-
 static void
 stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
 {
     BSIM4v5instance **InstArray = model->BSIM4v5InstanceArray;
     int n = model->BSIM4v5InstCount, i, k, t, ks;
     ngsmap m;
-    double tb[5] = { 0 };
 
-    if (tb_trace < 0) tb_trace = getenv("NGSPICE_TABLETRACE") != NULL;
-    if (tb_trace) tb[0] = tb_now();
     free(st.targets); free(st.slots); free(st.rhs_priv); free(st.lo);
     st.targets = NULL; st.slots = NULL; st.rhs_priv = NULL; st.lo = NULL;
     st.nthreads = T; st.ninst = n; st.nshared = 0; st.valid = 1;
@@ -5601,8 +5588,6 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
         for (i = 0; i < n; i++)
             for (k = 0; k < BSIM4v5_NPTR; k++)
                 *inst_red(InstArray[i], k) = *inst_ptr(InstArray[i], k);
-        if (tb_trace)
-            fprintf(stderr, "TABLE bsim4v5 build T=1 inst=%d: %.1f ms (reset only)\n", n, 1e3 * (tb_now() - tb[0]));
         return;
     }
 
@@ -5610,7 +5595,6 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
     for (t = 0; t <= T; t++)
         st.lo[t] = (int)((long) n * t / T);
     ngsmap_init(&m, ckt, 4 * n);
-    if (tb_trace) tb[1] = tb_now();
 
     /* pass 1: owner thread range of every matrix entry; an entry turns
        shared exactly once, so the number of shared entries is known here */
@@ -5621,7 +5605,6 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
                 if (p)
                     st.nshared += ngsmap_touch(&m, ngsmap_id(&m, p), t);
             }
-    if (tb_trace) tb[2] = tb_now();
 
     /* pass 2: slot per shared entry, numbered in first-touch order (thread
        ranges ascending, as before), and every pointer redirected at once */
@@ -5639,21 +5622,9 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
                 if (!m.slot[id]) { st.targets[ks] = p; m.slot[id] = ++ks; }
                 *inst_red(InstArray[i], k) = &st.slots[(size_t) t * st.nshared + (size_t)(m.slot[id] - 1)];
             }
-    if (tb_trace) tb[3] = tb_now();
-    if (ks != st.nshared)
-        fprintf(stderr, "Internal error: bsim4v5 stamp tables: %d slots for %d shared entries\n", ks, st.nshared);
+    ngsmap_free(&m);
     st.rhs_n = SMPmatSize(ckt->CKTmatrix);
     st.rhs_priv = TMALLOC(double, (size_t) T * (st.rhs_n + 1));
-    if (tb_trace) {
-        size_t nax = m.nax, nextra = m.nextra;
-        ngsmap_free(&m);
-        tb[4] = tb_now();
-        fprintf(stderr, "TABLE bsim4v5 build T=%d inst=%d shared=%d ids=%zu+%zu: total %.1f ms = init %.1f + owner %.1f + redirect %.1f + free/alloc %.1f\n",
-                T, n, st.nshared, nax, nextra, 1e3 * (tb[4] - tb[0]), 1e3 * (tb[1] - tb[0]),
-                1e3 * (tb[2] - tb[1]), 1e3 * (tb[3] - tb[2]), 1e3 * (tb[4] - tb[3]));
-    } else {
-        ngsmap_free(&m);
-    }
     if (getenv("NGSPICE_LOADTRACE"))
         fprintf(stderr, "LOADTRACE bsim4v5 stamp tables: inst=%d threads=%d shared entries=%d\n", n, T, st.nshared);
 }

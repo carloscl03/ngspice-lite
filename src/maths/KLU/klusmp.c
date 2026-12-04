@@ -578,54 +578,6 @@ SMPcLUfac (SMPmatrix *Matrix, double PivTol)
 #include <time.h>
 int klu_trace_on = -1;
 
-/* gpu-experimental: NGSPICE_MATDUMP=<prefix> writes the real KLU matrix
-   handed to klu_refactor as Matrix Market (coordinate real general,
-   1-based) to <prefix>_<k>.mtx for the k-th refactorisation, for every k
-   listed in NGSPICE_MATDUMP_AT (comma separated, default "1,10,100,1000").
-   Benchmark input only; without NGSPICE_MATDUMP nothing changes. */
-static void klu_matdump(SMPmatrix *Matrix)
-{
-    static int on = -1;
-    static long count = 0;
-    static const char *prefix = NULL, *at = NULL;
-    if (on < 0) {
-        prefix = getenv("NGSPICE_MATDUMP");
-        at = getenv("NGSPICE_MATDUMP_AT");
-        if (!at) at = "1,10,100,1000";
-        on = prefix != NULL;
-    }
-    if (!on) return;
-    count++;
-    {
-        const char *p = at; int hit = 0;
-        while (*p) {
-            char *e; long v = strtol(p, &e, 10);
-            if (e == p) break;
-            if (v == count) { hit = 1; break; }
-            p = (*e == ',') ? e + 1 : e;
-            if (*e != ',') break;
-        }
-        if (!hit) return;
-    }
-    {
-        int n = (int) Matrix->SMPkluMatrix->KLUmatrixN, j, k;
-        int *Ap = Matrix->SMPkluMatrix->KLUmatrixAp, *Ai = Matrix->SMPkluMatrix->KLUmatrixAi;
-        double *Ax = Matrix->SMPkluMatrix->KLUmatrixAx;
-        char name[1024];
-        FILE *f;
-        snprintf(name, sizeof name, "%s_%ld.mtx", prefix, count);
-        f = fopen(name, "w");
-        if (!f) { fprintf(stderr, "NGSPICE_MATDUMP: cannot write %s\n", name); return; }
-        fprintf(f, "%%%%MatrixMarket matrix coordinate real general\n");
-        fprintf(f, "%% ngspice KLU refactorisation %ld\n", count);
-        fprintf(f, "%d %d %d\n", n, n, Ap[n]);
-        for (j = 0; j < n; j++)
-            for (k = Ap[j]; k < Ap[j + 1]; k++)
-                fprintf(f, "%d %d %.17g\n", Ai[k] + 1, j + 1, Ax[k]);
-        fclose(f);
-        fprintf(stderr, "NGSPICE_MATDUMP: wrote %s (n=%d nnz=%d)\n", name, n, Ap[n]);
-    }
-}
 static double klu_wall(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + 1e-9 * ts.tv_nsec; }
 static void klu_trace_line(const char *what, double dt, double gmin, SMPmatrix *Matrix)
 {
@@ -663,7 +615,6 @@ SMPluFac (SMPmatrix *Matrix, double PivTol, double Gmin)
             LoadGmin_CSC (Matrix->SMPkluMatrix->KLUmatrixDiag, Matrix->SMPkluMatrix->KLUmatrixN, Gmin) ;
         }
 
-        klu_matdump (Matrix) ;
         ret = klu_refactor (Matrix->SMPkluMatrix->KLUmatrixAp, Matrix->SMPkluMatrix->KLUmatrixAi, Matrix->SMPkluMatrix->KLUmatrixAx,
                             Matrix->SMPkluMatrix->KLUmatrixSymbolic, Matrix->SMPkluMatrix->KLUmatrixNumeric, Matrix->SMPkluMatrix->KLUmatrixCommon) ;
 
