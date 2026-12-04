@@ -12,6 +12,7 @@ Modified: September 2003 Paolo Nenzi
 #include "ngspice/suffix.h"
 #include "ngspice/ngpool.h"
 #include "ngspice/hash.h"
+#include "ngspice/ngsmap.h"
 #include <time.h>
 #include <string.h>
 
@@ -79,8 +80,8 @@ static void
 cap_tables_build(CAPmodel *model, CKTcircuit *ckt, int T)
 {
     CAPinstance **inst = model->CAPinstArray;
-    int n = model->CAPinstCount, i, k, t, rhs_n;
-    NGHASHPTR owner, slot;
+    int n = model->CAPinstCount, i, k, t, rhs_n, ks;
+    ngsmap m;
     int *rowner, *rslot;
 
     free(cst.lo); free(cst.red); free(cst.rhsred); free(cst.targets); free(cst.rtargets); free(cst.slots); free(cst.rslots);
@@ -95,53 +96,32 @@ cap_tables_build(CAPmodel *model, CKTcircuit *ckt, int T)
     cst.red = TMALLOC(double *, 4 * (size_t) n);
     cst.rhsred = TMALLOC(int, 2 * (size_t) n);
 
-    /* matrix entries: owner thread of each pointer, -1 when shared */
-    owner = nghash_init_pointer(4 * n);
+    /* matrix entries, dense ids (ngsmap.h): owner thread range of each
+       entry (-1 shared, counted as it happens), then slots numbered in
+       first-touch order and every pointer redirected in one pass */
+    ngsmap_init(&m, ckt, 4 * n);
     for (t = 0; t < T; t++)
         for (i = cst.lo[t]; i < cst.lo[t + 1]; i++)
             for (k = 0; k < 4; k++) {
                 double *p = cap_ptr(inst[i], k);
-                void *v = nghash_find(owner, p);
-                if (!v)
-                    nghash_insert(owner, p, (void *)(intptr_t)(t + 1));
-                else if ((intptr_t) v != t + 1 && (intptr_t) v != -1) {
-                    nghash_delete(owner, p);
-                    nghash_insert(owner, p, (void *)(intptr_t) -1);
-                }
+                if (p)
+                    cst.nshared += ngsmap_touch(&m, ngsmap_id(&m, p), t);
             }
-    slot = nghash_init_pointer(4 * n);
-    {
-        int cap = 16;
-        cst.targets = TMALLOC(double *, cap);
-        for (i = 0; i < n; i++)
-            for (k = 0; k < 4; k++) {
-                double *p = cap_ptr(inst[i], k);
-                void *v;
-                if ((intptr_t) nghash_find(owner, p) != -1) {
-                    cst.red[4 * i + k] = p;
-                    continue;
-                }
-                v = nghash_find(slot, p);
-                if (!v) {
-                    if (cst.nshared == cap) { cap *= 2; cst.targets = TREALLOC(double *, cst.targets, cap); }
-                    cst.targets[cst.nshared] = p;
-                    v = (void *)(intptr_t)(cst.nshared + 1);
-                    nghash_insert(slot, p, v);
-                    cst.nshared++;
-                }
-                cst.red[4 * i + k] = (double *)(intptr_t) v;   /* slot code, resolved below */
-            }
-    }
+    cst.targets = TMALLOC(double *, cst.nshared ? cst.nshared : 1);
     cst.slots = TMALLOC(double, (size_t) T * (cst.nshared ? cst.nshared : 1));
+    ks = 0;
     for (t = 0; t < T; t++)
         for (i = cst.lo[t]; i < cst.lo[t + 1]; i++)
-            for (k = 0; k < 4; k++)
-                if ((intptr_t) nghash_find(owner, cap_ptr(inst[i], k)) == -1) {
-                    intptr_t code = (intptr_t) cst.red[4 * i + k] - 1;
-                    cst.red[4 * i + k] = &cst.slots[(size_t) t * cst.nshared + code];
-                }
-    nghash_free(owner, NULL, NULL);
-    nghash_free(slot, NULL, NULL);
+            for (k = 0; k < 4; k++) {
+                double *p = cap_ptr(inst[i], k);
+                size_t id;
+                if (!p) { cst.red[4 * i + k] = p; continue; }
+                id = ngsmap_id(&m, p);
+                if (m.owner[id] != -1) { cst.red[4 * i + k] = p; continue; }
+                if (!m.slot[id]) { cst.targets[ks] = p; m.slot[id] = ++ks; }
+                cst.red[4 * i + k] = &cst.slots[(size_t) t * cst.nshared + (size_t)(m.slot[id] - 1)];
+            }
+    ngsmap_free(&m);
 
     /* RHS nodes: same thing with plain arrays indexed by node */
     rhs_n = SMPmatSize(ckt->CKTmatrix) + 1;
@@ -324,7 +304,14 @@ CAPload(GENmodel *inModel, CKTcircuit *ckt)
                 double t0 = cl_trace ? cl_now() : 0, t1;
                 int t;
                 if (!cst.valid || cst.nthreads != T || cst.ninst != model->CAPinstCount)
+                {
+                    static int ct_trace = -1;
+                    double c0;
+                    if (ct_trace < 0) ct_trace = getenv("NGSPICE_TABLETRACE") != NULL;
+                    c0 = ct_trace ? cl_now() : 0;
                     cap_tables_build(model, ckt, T);
+                    if (ct_trace) fprintf(stderr, "TABLE cap build T=%d inst=%d: %.1f ms\n", T, model->CAPinstCount, 1e3 * (cl_now() - c0));
+                }
                 j.inst = model->CAPinstArray; j.ckt = ckt; j.cond1 = cond1; j.T = T;
                 ngpool_run_chunk(T, CAPfuseItem, &j, 1);
                 for (t = 0; t < T; t++)

@@ -19,6 +19,7 @@ Modified: 2001 AlansFixes
 #include "ngspice/smpdefs.h"
 #include "ngspice/sperror.h"
 #include "ngspice/fteext.h"
+#include "ngspice/ngtune.h"
 
 extern double *CKTsourceWindows(CKTcircuit *ckt, double k);
 
@@ -91,6 +92,10 @@ NIiter(CKTcircuit *ckt, int maxIter)
                         (unsigned long) ckt->CKTmode, ckt->CKTdiagGmin, ckt->CKTsrcFact, ckt->CKTtime, maxIter);
     }
     for (;;) {
+
+        /* gpu-experimental: num_threads=auto measures every Newton iteration
+           and may change the thread count here, between two iterations */
+        ngtune_iter(ckt);
 
         ckt->CKTnoncon = 0;
 

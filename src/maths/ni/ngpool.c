@@ -44,6 +44,7 @@
 
 static struct {
     int nthreads;              /* including the caller, which is thread 0 */
+    int limit;                 /* logical thread count, 1..nthreads (ngpool_set_limit) */
     long spin;
     int wait;                  /* 0 = sched_yield loop, 1 = condvar sleep */
     int chunk;
@@ -211,6 +212,8 @@ void ngpool_stop(void)
         pthread_join(pool.th[t], NULL);
     atomic_store(&pool.quit, 0);
     pool.nthreads = 0;
+    pool.limit = 0;
+    pool.active = 0;
 }
 
 
@@ -224,12 +227,16 @@ int ngpool_configure(int nthreads)
         nthreads = NGPOOL_MAXTHREADS;
     if (nthreads < 2)
         nthreads = 0;
-    if (nthreads == pool.nthreads)
+    if (nthreads == pool.nthreads) {
+        /* same capacity: a configure call also resets the logical limit */
+        pool.limit = pool.active = pool.nthreads;
         return pool.nthreads;
+    }
     ngpool_stop();
     if (nthreads == 0)
         return 0;
     pool.nthreads = nthreads;
+    pool.limit = pool.active = nthreads;
     if (pool.pin)
         pin_self(0);
     for (t = 1; t < nthreads; t++)
@@ -240,7 +247,26 @@ int ngpool_configure(int nthreads)
 
 int ngpool_threads(void)
 {
+    return pool.limit;
+}
+
+
+int ngpool_capacity(void)
+{
     return pool.nthreads;
+}
+
+
+int ngpool_set_limit(int limit)
+{
+    if (pool.nthreads < 2)
+        return pool.limit;      /* pool off: nothing to limit */
+    if (limit < 1)
+        limit = 1;
+    if (limit > pool.nthreads)
+        limit = pool.nthreads;
+    pool.limit = pool.active = limit;
+    return limit;
 }
 
 
@@ -257,9 +283,9 @@ int ngpool_run_n(int n, ngpool_item_fn fn, void *arg, int chunk, int nworkers)
 {
     int saved = pool.chunk, r;
     pool.chunk = chunk > 0 ? chunk : 1;
-    pool.active = (nworkers > 0 && nworkers < pool.nthreads) ? nworkers : pool.nthreads;
+    pool.active = (nworkers > 0 && nworkers < pool.limit) ? nworkers : pool.limit;
     r = ngpool_run(n, fn, arg);
-    pool.active = pool.nthreads;
+    pool.active = pool.limit;
     pool.chunk = saved;
     return r;
 }
@@ -269,8 +295,9 @@ int ngpool_run(int n, ngpool_item_fn fn, void *arg)
     pool.fn = fn;
     pool.arg = arg;
     pool.n = n;
-    if (pool.active < 1 || pool.active > pool.nthreads)
-        pool.active = pool.nthreads;
+    /* never wake more than the logical limit (threads above it sleep) */
+    if (pool.active < 1 || pool.active > pool.limit)
+        pool.active = pool.limit;
     atomic_store(&pool.next, 0);
     atomic_store(&pool.done, 0);
     atomic_store(&pool.error, 0);
@@ -285,6 +312,8 @@ int ngpool_run(int n, ngpool_item_fn fn, void *arg)
 
 void ngpool_stop(void) { }
 int ngpool_configure(int nthreads) { NG_IGNORE(nthreads); return 0; }
+int ngpool_capacity(void) { return 0; }
+int ngpool_set_limit(int limit) { NG_IGNORE(limit); return 0; }
 int ngpool_tid(void) { return 0; }
 int ngpool_threads(void) { return 0; }
 int ngpool_run_chunk(int n, ngpool_item_fn fn, void *arg, int chunk) { NG_IGNORE(chunk); return ngpool_run(n, fn, arg); }

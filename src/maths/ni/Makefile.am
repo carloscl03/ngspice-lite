@@ -5,6 +5,7 @@ noinst_LTLIBRARIES = libni.la
 libni_la_SOURCES = \
 		niaciter.c	\
 		ngpool.c	\
+		ngtune.c	\
 		nicomcof.c	\
 		niconv.c	\
 		nidest.c	\

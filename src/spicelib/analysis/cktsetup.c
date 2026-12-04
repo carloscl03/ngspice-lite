@@ -25,6 +25,7 @@ Author: 1985 Thomas L. Quarles
 #include <omp.h>
 #include "ngspice/cpextern.h"
 #include "ngspice/ngpool.h"
+#include "ngspice/ngtune.h"
 #endif
 
 #define CKALLOC(var,size,type) \
@@ -101,6 +102,18 @@ CKTsetup(CKTcircuit *ckt)
     matrix = ckt->CKTmatrix;
 
 #ifdef USE_OMP
+    if (ngtune_requested()) {
+        /* gpu-experimental: `set num_threads=auto` - create the pool with the
+           largest count and let ngtune.c pick the count on line from
+           measured Newton iterations (ngpool_set_limit, no thread churn) */
+        int cap;
+        nthreads = ngtune_max_threads();
+        omp_set_num_threads(nthreads);
+        cap = ngpool_configure(nthreads);
+        if (cap > 1)
+            omp_set_num_threads(1);
+        ngtune_setup(ckt, cap);
+    } else {
     if (!cp_getvar("num_threads", CP_NUM, &nthreads, 0))
         nthreads = 2;
 
@@ -110,6 +123,8 @@ CKTsetup(CKTcircuit *ckt)
        keeps one thread so its remaining regions do not compete with it */
     if (ngpool_configure(nthreads) > 1)
         omp_set_num_threads(1);
+    ngtune_setup(ckt, -1);      /* fixed count: tuner off for this circuit */
+    }
 
     /* fork-lite: with very few instances waking the pool costs more than the
        work. Measured on a quiet 4-core laptop, 4 threads, every device loop on
