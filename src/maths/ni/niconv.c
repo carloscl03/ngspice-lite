@@ -17,13 +17,6 @@ Author: 1985 Thomas L. Quarles
 extern bool ft_ngdebug;
 
 
-static double ct_tot_g; static long ct_calls_g;
-static void ct_report(void)
-{
-    if (ct_calls_g)
-        fprintf(stderr, "LOADTRACE convtest: calls=%ld total=%.3fs (%.1fus/call)\n", ct_calls_g, ct_tot_g, 1e6 * ct_tot_g / ct_calls_g);
-}
-
 int
 NIconvTest(CKTcircuit *ckt)
 {
@@ -63,17 +56,6 @@ NIconvTest(CKTcircuit *ckt)
             tol =  ckt->CKTreltol * (MAX(fabs(old),fabs(new))) +
                     ckt->CKTvoltTol;
             if (fabs(new-old) >tol ) {
-                /* fork-lite diagnostic: NGSPICE_VTRACE=t0 tabulates, from time t0 on,
-                   the first node failing the voltage test at each iteration */
-                {
-                    static double vt0 = -1; static long vshown = 0;
-                    if (vt0 < 0) { const char *e = getenv("NGSPICE_VTRACE"); vt0 = e ? atof(e) : 1e300; }
-                    if (ckt->CKTtime >= vt0 && vshown < 400) {
-                        vshown++;
-                        fprintf(stderr, "ST VNONCONV t=%.6e h=%.3e it=%d node=%s new=%.9e old=%.9e diff=%.3e tol=%.3e\n",
-                                ckt->CKTtime, ckt->CKTdelta, ckt->CKTstat->STATnumIter, CKTnodName(ckt, i), new, old, new-old, tol);
-                    }
-                }
 #ifdef STEPDEBUG
                 printf(" non-convergence at node (type=3) %s (fabs(new-old)>tol --> fabs(%g-%g)>%g)\n",CKTnodName(ckt,i),new,old,tol);
                 printf("    reltol: %g    voltTol: %g   (tol=reltol*(MAX(fabs(old),fabs(new))) + voltTol)\n",ckt->CKTreltol,ckt->CKTvoltTol);
@@ -86,15 +68,6 @@ NIconvTest(CKTcircuit *ckt)
             tol =  ckt->CKTreltol * (MAX(fabs(old),fabs(new))) +
                     ckt->CKTabstol;
             if (fabs(new-old) >tol ) {
-                {
-                    static double it0 = -1; static long ishown = 0;
-                    if (it0 < 0) { const char *e = getenv("NGSPICE_VTRACE"); it0 = e ? atof(e) : 1e300; }
-                    if (ckt->CKTtime >= it0 && ishown < 300) {
-                        ishown++;
-                        fprintf(stderr, "ST INONCONV t=%.6e h=%.3e it=%d branch=%s new=%.9e old=%.9e diff=%.3e tol=%.3e\n",
-                                ckt->CKTtime, ckt->CKTdelta, ckt->CKTstat->STATnumIter, CKTnodName(ckt, i), new, old, new-old, tol);
-                    }
-                }
 #ifdef STEPDEBUG
                 printf(" non-convergence at node (type=%d) %s (fabs(new-old)>tol --> fabs(%g-%g)>%g)\n",node->type,CKTnodName(ckt,i),new,old,tol);
                 printf("    reltol: %g    abstol: %g   (tol=reltol*(MAX(fabs(old),fabs(new))) + abstol)\n",ckt->CKTreltol,ckt->CKTabstol);
@@ -107,15 +80,7 @@ NIconvTest(CKTcircuit *ckt)
     }
 
 #ifdef NEWCONV
-    /* fork-lite diagnostic: time spent in the device convergence tests */
-    {
-        static int ct_on = -1; static double ct_total; static long ct_calls;
-        double ct0 = 0;
-        if (ct_on < 0) { ct_on = getenv("NGSPICE_LOADTRACE") != NULL; if (ct_on) atexit(ct_report); }
-        if (ct_on) ct0 = SPfrontEnd->IFseconds();
-        i = CKTconvTest(ckt);
-        if (ct_on) { ct_total += SPfrontEnd->IFseconds() - ct0; ct_calls++; ct_tot_g = ct_total; ct_calls_g = ct_calls; }
-    }
+    i = CKTconvTest(ckt);
     /* The individual testers, called by CKTconvTest, set
      * ckt->CKTnoncon and ckt->CKTtroubleElt appropriately. */
     if (ckt->CKTnoncon != 0) {
@@ -124,13 +89,6 @@ NIconvTest(CKTcircuit *ckt)
          * 2 insists until they have failed curconvmax consecutive times, then accepts until they pass again (see CKTsetup) */
         int give_up = ckt->CKTcurConv == 0 ||
             (ckt->CKTcurConv == 2 && ++ckt->CKTcurConvFails >= ckt->CKTcurConvMax);
-        static int shown = 0;
-        if (shown < 40 && getenv("NGSPICE_STEPTRACE") && !getenv("NGSPICE_VTRACE")) {
-            shown++;
-            fprintf(stderr, "ST CURNONCONV t=%.6e elt=%s fails=%d%s\n", ckt->CKTtime,
-                    ckt->CKTtroubleElt ? ckt->CKTtroubleElt->GENname : "?",
-                    ckt->CKTcurConvFails, give_up ? " (accepted)" : "");
-        }
         if (!give_up) {
             ckt->CKTtroubleNode = 0;
             return(1);

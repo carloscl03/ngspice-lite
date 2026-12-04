@@ -569,8 +569,7 @@ void ngtune_setup(CKTcircuit *ckt, int capacity)
         nt.state = NT_OFF;
         return;
     }
-    e = getenv("NGSPICE_TUNETRACE");      /* 1: decisions, 2: also every sample */
-    nt.trace = e ? (atoi(e) > 1 ? atoi(e) : 1) : 0;
+    nt.trace = getenv("NGSPICE_TUNETRACE") != NULL;   /* decisions only */
     nt.usepool = capacity >= 2;
     nt.maxthreads = nt.usepool ? capacity : ngtune_max_threads();
 
@@ -647,8 +646,6 @@ void ngtune_iter(CKTcircuit *ckt)
         case NT_EXPLORE:
             if (nt.pos >= nt.discard && dt < NT_MAXDT && nt.ns[nt.ci] < NT_MAXS)
                 nt.s[nt.ci][nt.ns[nt.ci]++] = dt;
-            if (nt.trace > 1)
-                fprintf(stderr, "TUNE sample %d threads pos %d: %.3f ms\n", ran, nt.pos, 1e3 * dt);
             if (++nt.pos >= nt.discard + nt.block)
                 nt_advance();
             break;

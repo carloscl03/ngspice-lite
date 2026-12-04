@@ -13,7 +13,6 @@ Modified: September 2003 Paolo Nenzi
 #include "ngspice/ngpool.h"
 #include "ngspice/hash.h"
 #include "ngspice/ngsmap.h"
-#include <time.h>
 #include <string.h>
 
 /* fork-lite: the capacitor loop is a walk over every instance that reads two
@@ -28,13 +27,7 @@ Modified: September 2003 Paolo Nenzi
    is touched by more than one range is redirected to a per-thread slot and
    the slots are reduced afterwards (in parallel, by ranges of slots). Entries
    touched by one range only are written directly. Only the shared entries can
-   differ from the serial loop, and only in the rounding of the sum order.
-   NGSPICE_NOPCAP=1 restores the serial loop; NGSPICE_LOADTRACE=1 prints the
-   table sizes and the time per phase at exit. */
-
-static int cl_on = -1, cl_trace = 0;
-static long cl_calls = 0;
-static double cl_eval = 0, cl_reduce = 0;
+   differ from the serial loop, and only in the rounding of the sum order. */
 
 static struct {
     int valid, nthreads, ninst;
@@ -49,20 +42,6 @@ static struct {
 } cst;
 
 void CAPStampTablesInvalidate(void) { cst.valid = 0; }
-
-static double cl_now(void)
-{
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + 1e-9 * ts.tv_nsec;
-}
-
-static void cl_report(void)
-{
-    if (cl_calls)
-        fprintf(stderr, "LOADTRACE cap: calls=%ld threads=%d inst=%d shared entries=%d shared rhs=%d eval+stamp=%.3fs (%.1fus/call) reduce=%.3fs (%.1fus/call)\n",
-                cl_calls, cst.nthreads, cst.ninst, cst.nshared, cst.nrshared,
-                cl_eval, 1e6 * cl_eval / cl_calls, cl_reduce, 1e6 * cl_reduce / cl_calls);
-}
 
 static inline double *cap_ptr(CAPinstance *h, int k)
 {
@@ -156,9 +135,6 @@ cap_tables_build(CAPmodel *model, CKTcircuit *ckt, int T)
     }
     cst.rslots = TMALLOC(double, (size_t) T * (cst.nrshared ? cst.nrshared : 1));
     free(rowner); free(rslot);
-    if (cl_trace)
-        fprintf(stderr, "LOADTRACE cap stamp tables: inst=%d threads=%d shared entries=%d shared rhs nodes=%d\n",
-                n, T, cst.nshared, cst.nrshared);
 }
 
 /* evaluate one instance: charge state and integration -> m*geq, m*ceq */
@@ -290,18 +266,12 @@ CAPload(GENmodel *inModel, CKTcircuit *ckt)
               || ( ( ckt->CKTmode & MODEUIC) &&
                    ( ckt->CKTmode & MODEINITTRAN) ) ) ;
 
-        if (cl_on < 0) {
-            cl_on = getenv("NGSPICE_NOPCAP") == NULL;
-            cl_trace = getenv("NGSPICE_LOADTRACE") != NULL;
-            if (cl_trace) atexit(cl_report);
-        }
         {
             int T = ngpool_threads();
-            if (cl_on && T > 1 && T <= 64 && model->CAPinstArray &&
+            if (T > 1 && T <= 64 && model->CAPinstArray &&
                 model->CAPinstCount >= ckt->CKTompMinInst) {
                 struct CAPfuseJob j;
                 struct CAPreduceJob rj;
-                double t0 = cl_trace ? cl_now() : 0, t1;
                 int t;
                 if (!cst.valid || cst.nthreads != T || cst.ninst != model->CAPinstCount)
                     cap_tables_build(model, ckt, T);
@@ -309,10 +279,8 @@ CAPload(GENmodel *inModel, CKTcircuit *ckt)
                 ngpool_run_chunk(T, CAPfuseItem, &j, 1);
                 for (t = 0; t < T; t++)
                     if (j.err[t]) return(j.err[t]);
-                if (cl_trace) { t1 = cl_now(); cl_eval += t1 - t0; t0 = t1; }
                 rj.ckt = ckt; rj.T = T;
                 ngpool_run_chunk(T, CAPreduceItem, &rj, 1);
-                if (cl_trace) { cl_calls++; cl_reduce += cl_now() - t0; }
                 return(OK);
             }
         }

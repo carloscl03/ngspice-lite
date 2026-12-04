@@ -114,10 +114,8 @@ find_instance_parameter(const char *name, IFdevice *device)
    most of those copies are byte-identical, so share one device model
    between all model cards with the same type and text; the parser
    (INPgetValue of ~300 parameters per card) then runs once per distinct
-   card instead of once per transistor. NGSPICE_NOMODDEDUP=1 disables it. */
+   card instead of once per transistor. */
 static NGHASHPTR modtext_hash;
-static int moddedup = -1;
-static long moddedup_hits;
 
 static const char *model_card_text(const char *line)
 {
@@ -136,9 +134,7 @@ create_model(CKTcircuit *ckt, INPmodel *modtmp, INPtables *tab)
     int     error;
     char    *dedup_key = NULL;
 
-    if (moddedup < 0)
-        moddedup = getenv("NGSPICE_NOMODDEDUP") == NULL;
-    if (moddedup && modtmp->INPmodLine && modtmp->INPmodLine->line) {
+    if (modtmp->INPmodLine && modtmp->INPmodLine->line) {
         INPmodel *twin;
         dedup_key = tprintf("%d %s", modtmp->INPmodType, model_card_text(modtmp->INPmodLine->line));
         if (!modtext_hash) {
@@ -148,7 +144,6 @@ create_model(CKTcircuit *ckt, INPmodel *modtmp, INPtables *tab)
         twin = (INPmodel *) nghash_find(modtext_hash, dedup_key);
         if (twin && twin->INPmodfast) {
             modtmp->INPmodfast = twin->INPmodfast;
-            moddedup_hits++;
             tfree(dedup_key);
             return 0;
         }
@@ -424,8 +419,12 @@ INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char
             }
 
             /* fork-lite: report the selected bin, used by spice-trim */
-            /* env var so the trace runs under the user's exact spiceinit */
-            if (getenv("NGSPICE_MODBIN_TRACE") || cp_getvar("modbin_trace", CP_BOOL, NULL, 0))
+            /* env var so the trace runs under the user's exact spiceinit;
+               read once, this runs for every instance */
+            static int modbin_env = -1;
+            if (modbin_env < 0)
+                modbin_env = getenv("NGSPICE_MODBIN_TRACE") != NULL;
+            if (modbin_env || cp_getvar("modbin_trace", CP_BOOL, NULL, 0))
                 fprintf(cp_err, "modbin: %.*s %s\n",
                         (int) strcspn(line, " \t"), line, modtmp->INPmodName);
 

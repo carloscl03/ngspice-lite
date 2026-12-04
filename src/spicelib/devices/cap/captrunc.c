@@ -34,11 +34,9 @@ CAPtrunc(GENmodel *inModel, CKTcircuit *ckt, double *timeStep)
 {
     CAPmodel *model = (CAPmodel*)inModel;
     CAPinstance *here;
-    static int ptrunc = -1;
     int T = ngpool_threads();
 
-    if (ptrunc < 0) ptrunc = getenv("NGSPICE_NOPCAP") == NULL;
-    if (ptrunc && T > 1 && T <= 64 && model->CAPinstArray &&
+    if (T > 1 && T <= 64 && model->CAPinstArray &&
         model->CAPinstCount >= ckt->CKTompMinInst) {
         struct CAPtruncJob j;
         int t;

@@ -213,10 +213,8 @@ BSIM4v5instance *here;
     {
         /* fork-lite: one range per pool thread, each stops at its first
            non-converged instance; the circuit flag is raised once, as before */
-        static int pconv = -1;
         int T = ngpool_threads();
-        if (pconv < 0) pconv = getenv("NGSPICE_NOPCONV") == NULL;
-        if (pconv && T > 1 && T <= 64 && model->BSIM4v5InstanceArray && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
+        if (T > 1 && T <= 64 && model->BSIM4v5InstanceArray && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
             struct BSIM4v5ConvJob j;
             int t;
             j.inst = model->BSIM4v5InstanceArray; j.ckt = ckt; j.n = model->BSIM4v5InstCount; j.T = T;

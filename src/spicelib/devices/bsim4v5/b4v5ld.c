@@ -24,9 +24,6 @@
 #include "ngspice/sperror.h"
 #include "ngspice/devdefs.h"
 #include "ngspice/suffix.h"
-#ifdef NG_MATHTRACE   /* fork-lite diagnostic build only: see b4v5mathtrace.h */
-#include "b4v5mathtrace.h"
-#endif
 /*
 #define MAX_EXP 2.688117142e+43
 #define MIN_EXP 3.720075976e-44
@@ -73,51 +70,7 @@ int BSIM4v5polyDepletion(double phi, double ngate,double coxe, double Vgs, doubl
 
 #ifdef USE_OMP
 #include <omp.h>
-static double lt_eval_g, lt_stamp_g; static long lt_calls_g; static int lt_inst_g;
-static double lt_busy_g[16]; static int lt_nth_g, lt_max_g, lt_min_g;
-/* fused eval+stamp instrumentation (per thread, seconds) */
-static double fz_eval[64], fz_stamp[64], fz_reduce, fz_wait[64]; static long fz_calls; static int fz_T, fz_chunk, fz_nshared;
-static double *fz_reg, *fz_red; static long fz_nreg;
 static int BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArray, int n);
-#define LT_MAX 400000
-static double *lt_ev, *lt_gap, lt_prev_end = -1; static long lt_nev;
-static int lt_cmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
-static void lt_pct(const char *what, double *v, long n) {
-    if (n < 10) return;
-    qsort(v, (size_t)n, sizeof(double), lt_cmp);
-    fprintf(stderr, "LOADTRACE   %-10s n=%ld  min=%.1f p10=%.1f p50=%.1f p90=%.1f us\n", what, n,
-            1e6*v[0], 1e6*v[n/10], 1e6*v[n/2], 1e6*v[(9*n)/10]);
-}
-static void BSIM4v5LoadTraceReport(void) {
-    fprintf(stderr, "LOADTRACE bsim4v5: team=%d max_threads=%d omp_min_inst=%d calls=%ld inst=%d eval=%.3fs (%.1fus/call) stamp=%.3fs (%.1fus/call)\n",
-            lt_nth_g, lt_max_g, lt_min_g, lt_calls_g, lt_inst_g, lt_eval_g, 1e6*lt_eval_g/(lt_calls_g?lt_calls_g:1), lt_stamp_g, 1e6*lt_stamp_g/(lt_calls_g?lt_calls_g:1));
-    for (int th = 0; th < 16; th++) if (lt_busy_g[th] > 0)
-        fprintf(stderr, "LOADTRACE   thread %d busy %.1f us/call\n", th, 1e6*lt_busy_g[th]/(lt_calls_g?lt_calls_g:1));
-    if (fz_calls > 0) {
-        int th; double emax = 0, emin = 1e300;
-        fprintf(stderr, "LOADTRACE fused: calls=%ld threads=%d chunk=%d shared=%d reduce=%.1f us/call\n",
-                fz_calls, fz_T, fz_chunk, fz_nshared, 1e6 * fz_reduce / fz_calls);
-        for (th = 0; th < fz_T && th < 64; th++) {
-            double e = fz_eval[th] + fz_stamp[th];
-            if (e > emax) emax = e; if (e < emin) emin = e;
-            fprintf(stderr, "LOADTRACE   fused thread %d: eval %.1f us/call, stamp %.1f us/call, wait %.1f us/call\n", th,
-                    1e6 * fz_eval[th] / fz_calls, 1e6 * fz_stamp[th] / fz_calls, 1e6 * fz_wait[th] / fz_calls);
-        }
-        fprintf(stderr, "LOADTRACE   fused balance: slowest/fastest thread = %.2f\n", emin > 0 ? emax / emin : 0.0);
-        lt_pct("fused region", fz_reg, fz_nreg);
-        lt_pct("fused reduce", fz_red, fz_nreg);
-    }
-    lt_pct("region", lt_ev, lt_nev);
-    lt_pct("gap", lt_gap, lt_nev > 0 ? lt_nev - 1 : 0);
-}
-#endif
-
-#ifdef USE_OMP
-static int BSIM4v5PoolItem(int idx, void *arg)
-{
-    struct ngpool_devjob *j = (struct ngpool_devjob *) arg;
-    return BSIM4v5LoadOMP((BSIM4v5instance *) j->inst[idx], j->ckt);
-}
 #endif
 
 int
@@ -132,126 +85,24 @@ CKTcircuit *ckt)
     BSIM4v5instance **InstArray;
     InstArray = model->BSIM4v5InstanceArray;
 
-    /* fork-lite diagnostic: NGSPICE_LOADTRACE=1 prints, at exit, the time spent
-     * in the parallel evaluation loop and in the serial stamping. */
-    static int lt_init = 0, lt_on = 0;
-    double lt_t0 = 0, lt_t1 = 0;
-    if (!lt_init) { lt_init = 1; lt_on = getenv("NGSPICE_LOADTRACE") != NULL; if (lt_on) atexit(BSIM4v5LoadTraceReport); }
-    if (lt_on) { lt_t0 = SPfrontEnd->IFseconds(); lt_max_g = omp_get_max_threads(); lt_min_g = ckt->CKTompMinInst;
-        if (!lt_ev) { lt_ev = malloc(LT_MAX * sizeof(double)); lt_gap = malloc(LT_MAX * sizeof(double)); }
-        if (lt_prev_end >= 0 && lt_nev > 0 && lt_nev < LT_MAX) lt_gap[lt_nev - 1] = lt_t0 - lt_prev_end; }
-    /* fork-lite: fused evaluation + stamping per thread range, in cache-sized
-       chunks (NGSPICE_FUSE=0 disables, NGSPICE_FUSE_CHUNK sets the chunk) */
-    static int fuse = -1;
-    int fused_done = 0;
-    if (fuse < 0) { const char *e = getenv("NGSPICE_FUSE"); fuse = e ? atoi(e) : 1; }
-    if (fuse && ngpool_threads() > 1 && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
-        error = BSIM4v5FusedLoad(model, ckt, InstArray, model->BSIM4v5InstCount);
-        fused_done = 1;
-        if (lt_on) lt_nth_g = ngpool_threads();
-    } else
-    /* fork-lite: persistent pool instead of a fork/join region per call */
-    if (ngpool_threads() > 1 && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
-        struct ngpool_devjob job = { (void **) InstArray, ckt };
-        error = ngpool_run(model->BSIM4v5InstCount, BSIM4v5PoolItem, &job);
-        if (lt_on) lt_nth_g = ngpool_threads();
-    } else {
-#pragma omp parallel if (model->BSIM4v5InstCount >= ckt->CKTompMinInst)
-    {
-        double th_t0 = lt_on ? omp_get_wtime() : 0;
-#pragma omp for
-        for (idx = 0; idx < model->BSIM4v5InstCount; idx++) {
-            BSIM4v5instance *here = InstArray[idx];
-            int local_error = BSIM4v5LoadOMP(here, ckt);
-            if (local_error)
-                error = local_error;
-        }
-        if (lt_on) { int th = omp_get_thread_num(); if (th < 16) lt_busy_g[th] += omp_get_wtime() - th_t0; if (th == 0) lt_nth_g = omp_get_num_threads(); }
+    /* fork-lite: fused evaluation + stamping per thread range, in
+       cache-sized chunks (see BSIM4v5FusedLoad) */
+    if (ngpool_threads() > 1 && model->BSIM4v5InstCount >= ckt->CKTompMinInst)
+        return BSIM4v5FusedLoad(model, ckt, InstArray, model->BSIM4v5InstCount);
+
+#pragma omp parallel for if (model->BSIM4v5InstCount >= ckt->CKTompMinInst)
+    for (idx = 0; idx < model->BSIM4v5InstCount; idx++) {
+        BSIM4v5instance *here = InstArray[idx];
+        int local_error = BSIM4v5LoadOMP(here, ckt);
+        if (local_error)
+            error = local_error;
     }
 
-    }
-    if (lt_on) { lt_t1 = SPfrontEnd->IFseconds(); if (lt_nev < LT_MAX) lt_ev[lt_nev++] = lt_t1 - lt_t0; }
-    if (!fused_done)
-        BSIM4v5LoadRhsMat(inModel, ckt);
-    if (lt_on) { lt_prev_end = SPfrontEnd->IFseconds(); lt_eval_g += lt_t1 - lt_t0; lt_stamp_g += lt_prev_end - lt_t1; lt_calls_g++; lt_inst_g = model->BSIM4v5InstCount; }
+    BSIM4v5LoadRhsMat(inModel, ckt);
 
     return error;
 }
 
-
-/* fork-lite diagnostic: NGSPICE_BYPASSTRACE=1 tabulates, at exit, the bypass
-   decision of every transient/DC instance evaluation: how many were not
-   eligible (bypass off, predictor iteration), how many were bypassed, and for
-   the rest which of the bypass tests failed first and by how much
-   (|delta| / tolerance, in decades). Counters are per pool thread. */
-enum { BPT_OFF, BPT_PRED, BPT_HIT, BPT_HITDC,
-       BPT_VDS, BPT_VGS, BPT_VBS, BPT_VBD, BPT_VGES, BPT_VGMS, BPT_VDBS, BPT_VDBD, BPT_VSBS,
-       BPT_VSES, BPT_VDES, BPT_ID, BPT_IB, BPT_IGS, BPT_IGD, BPT_IGB, BPT_ISES, BPT_IDED, BPT_N };
-static const char *bpt_name[BPT_N] = { "bypass off", "predictor iteration", "BYPASSED", "bypassed (dc)",
-       "vds", "vgs", "vbs", "vbd", "vges", "vgms", "vdbs", "vdbd", "vsbs", "vses", "vdes",
-       "id", "ib", "igs", "igd", "igb", "ises", "ided" };
-static long bpt_cnt[64][BPT_N];
-static long bpt_dec[64][BPT_N][4];       /* failing ratio: <10, <100, <1e4, >=1e4 */
-static int bpt_on = -1;
-static void bpt_report(void)
-{
-    long tot[BPT_N] = {0}, dec[BPT_N][4] = {{0}}, all = 0, elig;
-    int t, k, b;
-    for (t = 0; t < 64; t++)
-        for (k = 0; k < BPT_N; k++) {
-            tot[k] += bpt_cnt[t][k];
-            for (b = 0; b < 4; b++) dec[k][b] += bpt_dec[t][k][b];
-        }
-    for (k = 0; k < BPT_N; k++) all += tot[k];
-    if (!all) return;
-    elig = all - tot[BPT_OFF] - tot[BPT_PRED];
-    fprintf(stderr, "BYPASSTRACE bsim4v5: evaluations=%ld eligible=%ld bypassed=%ld (%.1f%% of eligible)\n",
-            all, elig, tot[BPT_HIT] + tot[BPT_HITDC], elig ? 100.0 * (tot[BPT_HIT] + tot[BPT_HITDC]) / elig : 0.0);
-    for (k = 0; k < BPT_N; k++)
-        if (tot[k])
-            fprintf(stderr, "BYPASSTRACE   %-20s %10ld  %5.1f%%   ratio <10:%ld <100:%ld <1e4:%ld >=1e4:%ld\n",
-                    bpt_name[k], tot[k], 100.0 * tot[k] / all, dec[k][0], dec[k][1], dec[k][2], dec[k][3]);
-}
-static void bpt_why(BSIM4v5instance *here, BSIM4v5model *model, CKTcircuit *ckt,
-                    double vds, double vgs, double vbs, double vbd, double vges, double vgms,
-                    double vdbs, double vdbd, double vsbs, double vses, double vdes,
-                    double delvds, double delvgs, double delvbs, double delvbd, double delvges, double delvgms,
-                    double delvdbs, double delvdbd, double delvsbs, double delvses, double delvded,
-                    double cdhat, double Idtot, double cbhat, double Ibtot, double cgshat, double Igstot,
-                    double cgdhat, double Igdtot, double cgbhat, double Igbtot, double cseshat, double Isestot,
-                    double cdedhat, double Idedtot)
-{
-    int t = ngpool_tid(), why = -1;
-    double r = 0;
-    double *s0 = ckt->CKTstate0;
-    if (t < 0 || t > 63) t = 0;
-#define BPV(code, del, v, st) if (why < 0) { double tl = ckt->CKTreltol * MAX(fabs(v), fabs(s0[here->st])) + ckt->CKTvoltTol; \
-        if (!(fabs(del) < tl)) { why = code; r = fabs(del) / tl; } }
-#define BPI(code, hat, tot) if (why < 0) { double tl = ckt->CKTreltol * MAX(fabs(hat), fabs(tot)) + ckt->CKTabstol; \
-        if (!(fabs((hat) - (tot)) < tl)) { why = code; r = fabs((hat) - (tot)) / tl; } }
-    if (!ckt->CKTbypass) why = BPT_OFF;
-    else if (ckt->CKTmode & MODEINITPRED) why = BPT_PRED;
-    BPV(BPT_VDS, delvds, vds, BSIM4v5vds)
-    BPV(BPT_VGS, delvgs, vgs, BSIM4v5vgs)
-    BPV(BPT_VBS, delvbs, vbs, BSIM4v5vbs)
-    BPV(BPT_VBD, delvbd, vbd, BSIM4v5vbd)
-    if (here->BSIM4v5rgateMod == 2 || here->BSIM4v5rgateMod == 3) { BPV(BPT_VGES, delvges, vges, BSIM4v5vges) }
-    if (here->BSIM4v5rgateMod == 3) { BPV(BPT_VGMS, delvgms, vgms, BSIM4v5vgms) }
-    if (here->BSIM4v5rbodyMod) { BPV(BPT_VDBS, delvdbs, vdbs, BSIM4v5vdbs) BPV(BPT_VDBD, delvdbd, vdbd, BSIM4v5vdbd) BPV(BPT_VSBS, delvsbs, vsbs, BSIM4v5vsbs) }
-    if (model->BSIM4v5rdsMod) { BPV(BPT_VSES, delvses, vses, BSIM4v5vses) BPV(BPT_VDES, delvded, vdes, BSIM4v5vdes) }
-    BPI(BPT_ID, cdhat, Idtot)
-    BPI(BPT_IB, cbhat, Ibtot)
-    if (model->BSIM4v5igcMod) { BPI(BPT_IGS, cgshat, Igstot) BPI(BPT_IGD, cgdhat, Igdtot) }
-    if (model->BSIM4v5igbMod) { BPI(BPT_IGB, cgbhat, Igbtot) }
-    if (model->BSIM4v5rdsMod) { BPI(BPT_ISES, cseshat, Isestot) BPI(BPT_IDED, cdedhat, Idedtot) }
-#undef BPV
-#undef BPI
-    if (why < 0)
-        why = (ckt->CKTmode & (MODETRAN | MODEAC)) || ((ckt->CKTmode & MODETRANOP) && (ckt->CKTmode & MODEUIC)) ? BPT_HIT : BPT_HITDC;
-    bpt_cnt[t][why]++;
-    if (why >= BPT_VDS)
-        bpt_dec[t][why][r < 10 ? 0 : r < 100 ? 1 : r < 1e4 ? 2 : 3]++;
-}
 
 int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt) {
 BSIM4v5model *model = BSIM4v5modPtr(here);
@@ -400,9 +251,6 @@ int ByPass, ChargeComputationNeeded, error, Check, Check1, Check2;
  double m;
 
 ScalingFactor = 1.0e-9;
-#ifdef NG_MATHTRACE
-mt_begin(here);
-#endif
 ChargeComputationNeeded =  
                  ((ckt->CKTmode & (MODEDCTRANCURVE | MODEAC | MODETRAN | MODEINITSMSIG)) ||
                  ((ckt->CKTmode & MODETRANOP) && (ckt->CKTmode & MODEUIC)))
@@ -665,13 +513,6 @@ for (; model != NULL; model = BSIM4v5nextModel(model))
                cdedhat = Idedtot + here->BSIM4v5gdtot * delvded
                        + here->BSIM4v5gdtotd * delvds + here->BSIM4v5gdtotg * delvgs
                        + here->BSIM4v5gdtotb * delvbs;
-
-               if (bpt_on < 0) { bpt_on = getenv("NGSPICE_BYPASSTRACE") != NULL; if (bpt_on) atexit(bpt_report); }
-               if (bpt_on)
-                   bpt_why(here, model, ckt, vds, vgs, vbs, vbd, vges, vgms, vdbs, vdbd, vsbs, vses, vdes,
-                           delvds, delvgs, delvbs, delvbd, delvges, delvgms, delvdbs, delvdbd, delvsbs, delvses, delvdes,
-                           cdhat, Idtot, cbhat, Ibtot, cgshat, Igstot, cgdhat, Igdtot, cgbhat, Igbtot,
-                           cseshat, Isestot, cdedhat, Idedtot);
 
 #ifndef NOBYPASS
                /* Following should be one IF statement, but some C compilers 
@@ -3862,15 +3703,6 @@ finished:
           if ((here->BSIM4v5off == 0) || (!(ckt->CKTmode & MODEINITFIX)))
 	  {   if (Check == 1)
 	      {   ckt->CKTnoncon++;
-                  /* fork-lite diagnostic: NGSPICE_VTRACE=t0 tabulates the limited instances */
-                  {   static double lt0 = -1; static long shown = 0;
-                      if (lt0 < 0) { const char *e = getenv("NGSPICE_VTRACE"); lt0 = e ? atof(e) : 1e300; }
-                      if (ckt->CKTtime >= lt0 && shown < 300) {
-                          shown++;
-                          fprintf(stderr, "ST LIMIT t=%.6e inst=%s vgs=%.5e vds=%.5e vbs=%.5e von=%.4e vdsat=%.4e\n",
-                                  ckt->CKTtime, here->gen.GENname, vgs, vds, vbs, von, here->BSIM4v5vdsat);
-                      }
-                  }
 #ifndef NEWCONV
               } 
 	      else
@@ -5625,56 +5457,19 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
     ngsmap_free(&m);
     st.rhs_n = SMPmatSize(ckt->CKTmatrix);
     st.rhs_priv = TMALLOC(double, (size_t) T * (st.rhs_n + 1));
-    if (getenv("NGSPICE_LOADTRACE"))
-        fprintf(stderr, "LOADTRACE bsim4v5 stamp tables: inst=%d threads=%d shared entries=%d\n", n, T, st.nshared);
 }
 
-struct BSIM4v5StampJob { BSIM4v5instance **inst; };
-
-static int
-BSIM4v5StampItem(int t, void *arg)
-{
-    struct BSIM4v5StampJob *j = (struct BSIM4v5StampJob *) arg;
-    double *rhs = st.rhs_priv + (size_t) t * (st.rhs_n + 1);
-    memset(rhs, 0, sizeof(double) * (size_t)(st.rhs_n + 1));
-    memset(st.slots + (size_t) t * st.nshared, 0, sizeof(double) * (size_t) st.nshared);
-    BSIM4v5StampRange(j->inst, st.lo[t], st.lo[t + 1], rhs);
-    return 0;
-}
-
+/* serial stamping (one thread, or a model below omp_min_inst): the tables
+   are rebuilt for T = 1, which points every stamp back at the matrix */
 void BSIM4v5LoadRhsMat(GENmodel *inModel, CKTcircuit *ckt)
 {
     BSIM4v5model *model = (BSIM4v5model*)inModel;
     BSIM4v5instance **InstArray = model->BSIM4v5InstanceArray;
     int InstCount = model->BSIM4v5InstCount;
-    int T = ngpool_threads();
-    static int nopstamp = -1;
 
-    if (nopstamp < 0)
-        nopstamp = getenv("NGSPICE_NOPSTAMP") != NULL;
-    if (T < 2 || nopstamp || InstCount < ckt->CKTompMinInst)
-        T = 1;
-    if (!st.valid || st.nthreads != T || st.ninst != InstCount)
-        stamp_tables_build(model, ckt, T);
-
-    if (T < 2) {
-        BSIM4v5StampRange(InstArray, 0, InstCount, ckt->CKTrhs);
-        return;
-    }
-    {
-        struct BSIM4v5StampJob job = { InstArray };
-        int t, k, i;
-        ngpool_run_chunk(T, BSIM4v5StampItem, &job, 1);
-        /* reduce the shared entries and the private RHS copies */
-        for (t = 0; t < T; t++) {
-            const double *sl = st.slots + (size_t) t * st.nshared;
-            const double *rhs = st.rhs_priv + (size_t) t * (st.rhs_n + 1);
-            for (k = 0; k < st.nshared; k++)
-                *st.targets[k] += sl[k];
-            for (i = 0; i <= st.rhs_n; i++)
-                ckt->CKTrhs[i] += rhs[i];
-        }
-    }
+    if (!st.valid || st.nthreads != 1 || st.ninst != InstCount)
+        stamp_tables_build(model, ckt, 1);
+    BSIM4v5StampRange(InstArray, 0, InstCount, ckt->CKTrhs);
 }
 
 #endif
@@ -5723,11 +5518,11 @@ int BSIM4v5polyDepletion(
  * entries that several ranges share to per-thread slots) and walks it in
  * chunks small enough to stay in its L2: evaluate the chunk, stamp it while
  * hot, next chunk. The shared slots and the private RHS copies are reduced
- * afterwards by the caller's thread.
+ * afterwards, by ranges of entries, on the pool.
  * ---------------------------------------------------------------------- */
-static double fz_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + 1e-9 * ts.tv_nsec; }
+#define BSIM4V5_FUSE_CHUNK 64
 
-struct BSIM4v5FuseJob { BSIM4v5instance **inst; CKTcircuit *ckt; int chunk; int trace; int err; };
+struct BSIM4v5FuseJob { BSIM4v5instance **inst; CKTcircuit *ckt; int chunk; int err; };
 
 struct BSIM4v5ReduceJob { CKTcircuit *ckt; int T; };
 
@@ -5756,22 +5551,17 @@ BSIM4v5FuseItem(int t, void *arg)
     struct BSIM4v5FuseJob *j = (struct BSIM4v5FuseJob *) arg;
     double *rhs = st.rhs_priv + (size_t) t * (st.rhs_n + 1);
     int lo = st.lo[t], hi = st.lo[t + 1], i, c, err = 0;
-    double te = 0, ts = 0, t0, t1;
 
     memset(rhs, 0, sizeof(double) * (size_t)(st.rhs_n + 1));
     memset(st.slots + (size_t) t * st.nshared, 0, sizeof(double) * (size_t) st.nshared);
     for (i = lo; i < hi; i += j->chunk) {
         int e = i + j->chunk < hi ? i + j->chunk : hi;
-        if (j->trace) t0 = fz_now();
         for (c = i; c < e; c++) {
             int le = BSIM4v5LoadOMP(j->inst[c], j->ckt);
             if (le) err = le;
         }
-        if (j->trace) { t1 = fz_now(); te += t1 - t0; }
         BSIM4v5StampRange(j->inst, i, e, rhs);
-        if (j->trace) ts += fz_now() - t1;
     }
-    if (j->trace && t < 64) { fz_eval[t] += te; fz_stamp[t] += ts; fz_wait[t] += 0; }
     if (err) j->err = err;
     return err;
 }
@@ -5779,67 +5569,18 @@ BSIM4v5FuseItem(int t, void *arg)
 static int
 BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArray, int n)
 {
-    int T = ngpool_threads(), t, k, i;
-    static int chunk = -1, trace = -1;
+    int T = ngpool_threads();
     struct BSIM4v5FuseJob job;
-    double r0 = 0, g0 = 0;
+    struct BSIM4v5ReduceJob rj;
 
-    if (chunk < 0) {
-        const char *e = getenv("NGSPICE_FUSE_CHUNK");
-        chunk = e ? atoi(e) : 64;
-        trace = getenv("NGSPICE_LOADTRACE") != NULL;
-        if (trace) { fz_reg = malloc(LT_MAX * sizeof(double)); fz_red = malloc(LT_MAX * sizeof(double)); }
-    }
     if (!st.valid || st.nthreads != T || st.ninst != n)
         stamp_tables_build(model, ckt, T);
-    if (chunk <= 0)
-        job.chunk = n;        /* whole range: no locality, for the A/B */
-    else
-        job.chunk = chunk;
-    job.inst = InstArray; job.ckt = ckt; job.trace = trace; job.err = 0;
-    if (trace) {
-        g0 = fz_now();
-        if (fz_calls == 0) {
-            long l2 = sysconf(_SC_LEVEL2_CACHE_SIZE), l3 = sysconf(_SC_LEVEL3_CACHE_SIZE);
-            if (getenv("NGSPICE_INSTADDR")) {   /* fork-lite: instance addresses for the valgrind access histogram */
-                int ia;
-                for (ia = 0; ia < n; ia++)
-                    fprintf(stderr, "ST INSTADDR %p\n", (void *) InstArray[ia]);
-            }
-            fprintf(stderr, "LOADTRACE arch: inst=%d sizeof(instance)=%zu -> %.1f MB walked per load; chunk=%d (%.0f kB); "
-                            "matrix n=%d; shared entries=%d -> slots %.1f MB + private rhs %.1f MB; L2=%ld kB L3=%ld kB per sysconf\n",
-                    n, sizeof(BSIM4v5instance), n * sizeof(BSIM4v5instance) / 1048576.0, job.chunk, job.chunk * sizeof(BSIM4v5instance) / 1024.0,
-                    st.rhs_n, st.nshared, (double) T * st.nshared * 8 / 1048576.0, (double) T * (st.rhs_n + 1) * 8 / 1048576.0,
-                    l2 / 1024, l3 / 1024);
-        }
-        fz_T = T; fz_chunk = job.chunk; fz_nshared = st.nshared;
-    }
+    job.inst = InstArray; job.ckt = ckt; job.chunk = BSIM4V5_FUSE_CHUNK; job.err = 0;
     ngpool_run_chunk(T, BSIM4v5FuseItem, &job, 1);
-    if (trace) r0 = fz_now();
     /* reduce the shared entries and the private RHS copies: each pool
        thread owns a range of entries / RHS rows, so no two threads add
-       into the same location (NGSPICE_FUSE_SREDUCE=1: serial, for A/B) */
-    {
-        static int sreduce = -1;
-        if (sreduce < 0) sreduce = getenv("NGSPICE_FUSE_SREDUCE") != NULL;
-        if (sreduce) {
-            for (t = 0; t < T; t++) {
-                const double *sl = st.slots + (size_t) t * st.nshared;
-                const double *rhs = st.rhs_priv + (size_t) t * (st.rhs_n + 1);
-                for (k = 0; k < st.nshared; k++)
-                    *st.targets[k] += sl[k];
-                for (i = 0; i <= st.rhs_n; i++)
-                    ckt->CKTrhs[i] += rhs[i];
-            }
-        } else {
-            struct BSIM4v5ReduceJob rj = { ckt, T };
-            ngpool_run_chunk(T, BSIM4v5ReduceItem, &rj, 1);
-        }
-    }
-    if (trace) {
-        double r1 = fz_now();
-        fz_reduce += r1 - r0; fz_calls++;
-        if (fz_nreg < LT_MAX) { fz_reg[fz_nreg] = r0 - g0; fz_red[fz_nreg] = r1 - r0; fz_nreg++; }
-    }
+       into the same location */
+    rj.ckt = ckt; rj.T = T;
+    ngpool_run_chunk(T, BSIM4v5ReduceItem, &rj, 1);
     return job.err;
 }

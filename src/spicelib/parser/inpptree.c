@@ -1814,8 +1814,6 @@ cse_free(struct cse_tab *t)
     txfree(t->bucket);
 }
 
-static int cse_nodes_in, cse_nodes_out;
-
 /* Return the canonical node for p, canonicalising its children first.
    `seen` maps every visited original node to its canonical node, so shared
    subtrees are processed once; `uniq` holds one entry per distinct
@@ -1830,8 +1828,6 @@ cse_canon(INPparseNode *p, struct cse_tab *uniq, struct cse_tab *seen)
         return NULL;
     if ((e = cse_lookup(seen, p, 1)) != NULL)
         return e->canon;
-
-    cse_nodes_in++;
 
     switch (p->type) {
     case PT_FUNCTION:
@@ -1876,7 +1872,6 @@ cse_canon(INPparseNode *p, struct cse_tab *uniq, struct cse_tab *seen)
         cse_insert(seen, p, e->canon, 1);
         return e->canon;
     }
-    cse_nodes_out++;
     cse_insert(uniq, p, p, 0);
     cse_insert(seen, p, p, 1);
     return p;
@@ -1892,7 +1887,6 @@ PTcse(INPparseTree *pt)
     uniq.nbuckets = seen.nbuckets = 4096;
     uniq.bucket = TMALLOC(struct cse_entry *, uniq.nbuckets);
     seen.bucket = TMALLOC(struct cse_entry *, seen.nbuckets);
-    cse_nodes_in = cse_nodes_out = 0;
 
     c = cse_canon(pt->tree, &uniq, &seen);
     if (c != pt->tree) {
@@ -1908,10 +1902,6 @@ PTcse(INPparseTree *pt)
             pt->derivs[i] = c;
         }
     }
-
-    if (getenv("NGSPICE_CSE_STATS"))
-        fprintf(stderr, "cse: %d nodes -> %d distinct (%d vars)\n",
-                cse_nodes_in, cse_nodes_out, pt->p.numVars);
 
     cse_free(&uniq);
     cse_free(&seen);

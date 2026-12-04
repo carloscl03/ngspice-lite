@@ -61,10 +61,8 @@ BSIM4v5model *model = (BSIM4v5model*)inModel;
 BSIM4v5instance *here;
 #ifdef USE_OMP
     {
-        static int ptrunc = -1;
         int T = ngpool_threads();
-        if (ptrunc < 0) ptrunc = getenv("NGSPICE_NOPTRUNC") == NULL;
-        if (ptrunc && T > 1 && T <= 64 && model->BSIM4v5InstanceArray && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
+        if (T > 1 && T <= 64 && model->BSIM4v5InstanceArray && model->BSIM4v5InstCount >= ckt->CKTompMinInst) {
             struct BSIM4v5TruncJob j;
             int t;
             j.inst = model->BSIM4v5InstanceArray; j.ckt = ckt; j.n = model->BSIM4v5InstCount; j.T = T;

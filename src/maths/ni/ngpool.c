@@ -15,12 +15,9 @@
  * phases run on an otherwise idle package. Same circuit, four threads:
  * region 29 us (OpenMP: 41), gap 40 us (OpenMP: 56).
  *
- * Thread count: `set num_threads=N` (CKTsetup). Tuning, read once:
- *   NGSPICE_POOL_SPIN=K   pause iterations before sleeping (5000)
- *   NGSPICE_POOL_WAIT=yield|cond   policy after the spin (cond)
- *   NGSPICE_POOL_CHUNK=C  instances per grab (2)
- *   NGSPICE_POOL_PIN=1    pin thread t to CPU 2t (physical cores on SMT boxes)
- *   NGSPICE_NOPOOL=1      keep the OpenMP loops (for comparisons)
+ * Thread count: `set num_threads=N` (CKTsetup). Workers spin NGPOOL_SPIN
+ * pause iterations, then sleep on a condition variable; instances are
+ * handed out NGPOOL_CHUNK at a time unless the caller sets the chunk.
  */
 
 #include "ngspice/ngspice.h"
@@ -30,8 +27,6 @@
 
 #include <pthread.h>
 #include <stdatomic.h>
-#include <sched.h>
-#include <unistd.h>
 #include <stdint.h>
 #ifdef __x86_64__
 #include <immintrin.h>
@@ -41,16 +36,14 @@
 #endif
 
 #define NGPOOL_MAXTHREADS 64
+#define NGPOOL_SPIN 5000
+#define NGPOOL_CHUNK 2
 
 static struct {
     int nthreads;              /* including the caller, which is thread 0 */
     int limit;                 /* logical thread count, 1..nthreads (ngpool_set_limit) */
-    long spin;
-    int wait;                  /* 0 = sched_yield loop, 1 = condvar sleep */
     int chunk;
-    int pin;
-    int disabled;
-    int env_read;
+    int initialised;
     pthread_t th[NGPOOL_MAXTHREADS];
     /* one wake-up slot per worker, so a run on the first `active` threads
        does not touch the others (they keep sleeping: a spinning SMT sibling
@@ -74,27 +67,12 @@ static struct {
 } pool;
 
 
-static int env_int(const char *name, int dflt)
+static void pool_init(void)
 {
-    const char *e = getenv(name);
-    return e ? atoi(e) : dflt;
-}
-
-
-static void read_env(void)
-{
-    const char *w;
-    if (pool.env_read)
+    if (pool.initialised)
         return;
-    pool.env_read = 1;
-    pool.spin = env_int("NGSPICE_POOL_SPIN", 5000);
-    pool.chunk = env_int("NGSPICE_POOL_CHUNK", 2);
-    if (pool.chunk < 1)
-        pool.chunk = 1;
-    pool.pin = env_int("NGSPICE_POOL_PIN", 0);
-    w = getenv("NGSPICE_POOL_WAIT");
-    pool.wait = (w && strcmp(w, "yield") == 0) ? 0 : 1;
-    pool.disabled = env_int("NGSPICE_NOPOOL", 0);
+    pool.initialised = 1;
+    pool.chunk = NGPOOL_CHUNK;
     pthread_mutex_init(&pool.mu, NULL);
     pthread_cond_init(&pool.cv, NULL);
     {
@@ -128,25 +106,6 @@ static void do_work(void)
 }
 
 
-static void pin_self(int tid)
-{
-    /* CPUs 2k and 2k+1 are the two hardware threads of core k on this
-       machine: spread the first half of the pool over the cores, the
-       second half over their siblings */
-    cpu_set_t cs;
-    int ncpu = (int) sysconf(_SC_NPROCESSORS_ONLN), ncore = ncpu > 1 ? ncpu / 2 : 1, cpu;
-    if (tid < ncore)
-        cpu = 2 * tid;
-    else
-        cpu = 2 * (tid - ncore) + 1;
-    if (cpu >= ncpu)
-        cpu = tid % ncpu;
-    CPU_ZERO(&cs);
-    CPU_SET(cpu, &cs);
-    pthread_setaffinity_np(pthread_self(), sizeof cs, &cs);
-}
-
-
 static _Thread_local int ng_tid = 0;
 int ngpool_tid(void) { return ng_tid; }
 
@@ -155,17 +114,13 @@ static void *worker(void *v)
     int tid = (int)(intptr_t)v;
     ng_tid = tid;
     int seen = 0;
-    if (pool.pin)
-        pin_self(tid);
     struct wslot *ws = &pool.w[tid];
     for (;;) {
         long i = 0;
         while (atomic_load_explicit(&ws->gen, memory_order_acquire) == seen) {
-            if (i < pool.spin) {
+            if (i < NGPOOL_SPIN) {
                 i++;
                 NGPOOL_PAUSE();
-            } else if (pool.wait == 0) {
-                sched_yield();
             } else {
                 pthread_mutex_lock(&ws->mu);
                 while (atomic_load(&ws->gen) == seen)
@@ -189,14 +144,10 @@ static void wake_n(int nwake)
     int t;
     for (t = 1; t < nwake; t++) {
         struct wslot *ws = &pool.w[t];
-        if (pool.wait == 1) {
-            pthread_mutex_lock(&ws->mu);
-            atomic_fetch_add_explicit(&ws->gen, 1, memory_order_release);
-            pthread_cond_signal(&ws->cv);
-            pthread_mutex_unlock(&ws->mu);
-        } else {
-            atomic_fetch_add_explicit(&ws->gen, 1, memory_order_release);
-        }
+        pthread_mutex_lock(&ws->mu);
+        atomic_fetch_add_explicit(&ws->gen, 1, memory_order_release);
+        pthread_cond_signal(&ws->cv);
+        pthread_mutex_unlock(&ws->mu);
     }
 }
 
@@ -220,9 +171,7 @@ void ngpool_stop(void)
 int ngpool_configure(int nthreads)
 {
     int t;
-    read_env();
-    if (pool.disabled)
-        nthreads = 0;
+    pool_init();
     if (nthreads > NGPOOL_MAXTHREADS)
         nthreads = NGPOOL_MAXTHREADS;
     if (nthreads < 2)
@@ -237,8 +186,6 @@ int ngpool_configure(int nthreads)
         return 0;
     pool.nthreads = nthreads;
     pool.limit = pool.active = nthreads;
-    if (pool.pin)
-        pin_self(0);
     for (t = 1; t < nthreads; t++)
         pthread_create(&pool.th[t], NULL, worker, (void *)(intptr_t)t);
     return nthreads;

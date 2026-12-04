@@ -572,37 +572,12 @@ SMPcLUfac (SMPmatrix *Matrix, double PivTol)
  */
 /*ARGSUSED*/
 
-/* fork-lite diagnostic: NGSPICE_OPTRACE=1 prints one line per KLU
-   refactorisation / factorisation with its wall time, the gmin loaded on
-   the diagonal and the size of the LU factors */
-#include <time.h>
-int klu_trace_on = -1;
-
-static double klu_wall(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + 1e-9 * ts.tv_nsec; }
-static void klu_trace_line(const char *what, double dt, double gmin, SMPmatrix *Matrix)
-{
-    klu_numeric *num = Matrix->SMPkluMatrix->KLUmatrixNumeric;
-    klu_symbolic *sym = Matrix->SMPkluMatrix->KLUmatrixSymbolic;
-    fprintf(stderr, "ST KLUFAC %s dt=%.1fms gmin=%.2e n=%u nz=%u lnz=%ld unz=%ld est=%.0f btf_blocks=%ld maxblock=%ld nzoff=%ld\n", what, 1e3 * dt, gmin,
-            Matrix->SMPkluMatrix->KLUmatrixN, Matrix->SMPkluMatrix->KLUmatrixNZ,
-            num ? (long) num->lnz : -1L, num ? (long) num->unz : -1L, sym ? sym->lnz + sym->unz : -1.0,
-            sym ? (long) sym->nblocks : -1L, sym ? (long) sym->maxblock : -1L, sym ? (long) sym->nzoff : -1L);
-    /* actual flop count of this LU (klu_flops walks L and U: O(lnz+unz), trace only) */
-    if (num && sym && Matrix->SMPkluMatrix->KLUmatrixCommon &&
-        klu_flops(sym, num, Matrix->SMPkluMatrix->KLUmatrixCommon))
-        fprintf(stderr, "ST KLUFLOPS est=%.3g actual=%.3g ordering=%ld\n", sym->est_flops,
-                Matrix->SMPkluMatrix->KLUmatrixCommon->flops, (long) sym->ordering);
-}
-
 int
 SMPluFac (SMPmatrix *Matrix, double PivTol, double Gmin)
 {
     int ret ;
-    double kt0 = 0;
 
     NG_IGNORE (PivTol) ;
-    if (klu_trace_on < 0) klu_trace_on = getenv("NGSPICE_OPTRACE") != NULL;
-    if (klu_trace_on) kt0 = klu_wall();
 
     if (Matrix->CKTkluMODE)
     {
@@ -643,7 +618,6 @@ SMPluFac (SMPmatrix *Matrix, double PivTol, double Gmin)
             }
             return 1;
         } else {
-            if (klu_trace_on) klu_trace_line("refactor", klu_wall() - kt0, Gmin, Matrix);
             return 0 ;
         }
     } else {
@@ -784,9 +758,6 @@ SMPcReorder (SMPmatrix *Matrix, double PivTol, double PivRel, int *NumSwaps)
 int
 SMPreorder (SMPmatrix *Matrix, double PivTol, double PivRel, double Gmin)
 {
-    double rt0;
-    if (klu_trace_on < 0) klu_trace_on = getenv("NGSPICE_OPTRACE") != NULL;
-    rt0 = klu_trace_on ? klu_wall() : 0;
     if (Matrix->CKTkluMODE)
     {
         if (CircuitIsDigital() && Matrix->SMPkluMatrix->KLUmatrixN == 0) {
@@ -806,7 +777,6 @@ SMPreorder (SMPmatrix *Matrix, double PivTol, double PivRel, double Gmin)
         Matrix->SMPkluMatrix->KLUmatrixNumeric = klu_factor (Matrix->SMPkluMatrix->KLUmatrixAp, Matrix->SMPkluMatrix->KLUmatrixAi,
                                                              Matrix->SMPkluMatrix->KLUmatrixAx, Matrix->SMPkluMatrix->KLUmatrixSymbolic,
                                                              Matrix->SMPkluMatrix->KLUmatrixCommon) ;
-        if (klu_trace_on) klu_trace_line("factor", klu_wall() - rt0, Gmin, Matrix);
         /* fork-lite: a factorisation whose fill-in is far above the estimate
            of the symbolic analysis means that partial pivoting had to leave
            the diagonal, typically because floating nodes carry zeros there
@@ -826,7 +796,7 @@ SMPreorder (SMPmatrix *Matrix, double PivTol, double PivRel, double Gmin)
                 klu_symbolic *sym = Matrix->SMPkluMatrix->KLUmatrixSymbolic;
                 double actual = (double) num->lnz + (double) num->unz, est = sym->lnz + sym->unz;
                 if (est > 0 && actual > fillmax * est) {
-                    if (ft_ngdebug || getenv("NGSPICE_STEPTRACE") || klu_trace_on)
+                    if (ft_ngdebug)
                         fprintf(stderr, "Note: KLU factorisation fill-in %.0f is %.1fx the estimate %.0f (gmin=%.1e): treating as singular\n",
                                 actual, actual / est, est, Gmin);
                     klu_free_numeric(&(Matrix->SMPkluMatrix->KLUmatrixNumeric), Matrix->SMPkluMatrix->KLUmatrixCommon);
@@ -1178,7 +1148,6 @@ SMPnewMatrix (SMPmatrix *Matrix, int size)
 
         /* Initialize the KLU Common Data Structure */
         klu_defaults (Matrix->SMPkluMatrix->KLUmatrixCommon) ;
-        { const char *o = getenv("NGSPICE_KLU_ORDERING"); if (o) Matrix->SMPkluMatrix->KLUmatrixCommon->ordering = atoi(o); }  /* fork-lite experiment: 0 AMD, 1 COLAMD */
         Matrix->SMPkluMatrix->KLUmatrixCommon->memgrow = Matrix->CKTkluMemGrowFactor ;
 
         /* Allocate KLU data structures */
@@ -1225,7 +1194,6 @@ SMPnewMatrixKLUforCIDER (SMPmatrix *Matrix, int size, unsigned int KLUmatrixIsCo
 
         /* Initialize the KLU Common Data Structure */
         klu_defaults (Matrix->SMPkluMatrix->KLUmatrixCommon) ;
-        { const char *o = getenv("NGSPICE_KLU_ORDERING"); if (o) Matrix->SMPkluMatrix->KLUmatrixCommon->ordering = atoi(o); }  /* fork-lite experiment: 0 AMD, 1 COLAMD */
 
         /* Allocate KLU data structures */
         Matrix->SMPkluMatrix->KLUmatrixN = (unsigned int)size ;

@@ -21,8 +21,6 @@ Modified: 2001 AlansFixes
 #include "ngspice/fteext.h"
 #include "ngspice/ngtune.h"
 
-extern double *CKTsourceWindows(CKTcircuit *ckt, double k);
-
 /* Limit the number of 'singular matrix' warnings */
 static int msgcount = 0;
 
@@ -69,28 +67,6 @@ NIiter(CKTcircuit *ckt, int maxIter)
 
     /* OldCKTstate0 = TMALLOC(double, ckt->CKTnumStates + 1); */
 
-    /* fork-lite experiment: NGSPICE_DAMPWIN=k selects the window damping
-     * (see the node damping block below), window = k * Vsrc_max + 1 V. */
-    static double dampwin = -1;
-    static int dampafter = -1;
-    if (dampwin < 0) {
-        const char *e = getenv("NGSPICE_DAMPWIN");
-        dampwin = e ? atof(e) : 0.0;
-    }
-    /* fork-lite experiment: NGSPICE_DAMPAFTER=n adds the step damping
-     * (absdv/reldv) once n iterations have passed without convergence,
-     * e.g. when Newton is caught in a limit cycle. */
-    if (dampafter < 0) {
-        const char *e = getenv("NGSPICE_DAMPAFTER");
-        dampafter = e ? atoi(e) : 0;
-    }
-
-    {
-        static int ot = -1;
-        if (ot < 0) ot = getenv("NGSPICE_OPTRACE") != NULL;
-        if (ot) fprintf(stderr, "ST NIITER begin mode=0x%lx gmin=%.2e srcfact=%.3f time=%.4e maxiter=%d\n",
-                        (unsigned long) ckt->CKTmode, ckt->CKTdiagGmin, ckt->CKTsrcFact, ckt->CKTtime, maxIter);
-    }
     for (;;) {
 
         /* gpu-experimental: num_threads=auto measures every Newton iteration
@@ -275,7 +251,7 @@ NIiter(CKTcircuit *ckt, int maxIter)
                CKTnumStates the first time it is run */
             /* fork-lite: OldCKTstate0 is only used by the node damping
                block below, which runs in the operating point only */
-            if ((ckt->CKTnodeDamping || dampwin > 0 || dampafter > 0) &&
+            if (ckt->CKTnodeDamping &&
                 (ckt->CKTmode & (MODETRANOP | MODEDCOP | MODEDCTRANCURVE))) {
                 if (!OldCKTstate0)
                     OldCKTstate0 = TMALLOC(double, ckt->CKTnumStates + 1);
@@ -318,75 +294,10 @@ NIiter(CKTcircuit *ckt, int maxIter)
                 return(E_ITERLIM);
             }
 
-            /* fork-lite diagnostic: NGSPICE_NEWTONTRACE=n prints, for the first n
-               Newton iterations, the size of the update over the whole solution:
-               the largest |dx|/tol (and where), how many unknowns violate their
-               tolerance, the largest voltage and current updates, and the init
-               mode.  A ratio that drops ~10x per iteration instead of squaring
-               means linear (not quadratic) convergence, i.e. an inexact Jacobian
-               or a non-smooth model. */
-            {
-                static long ntmax = -1, ntshown = 0;
-                if (ntmax < 0) { const char *e = getenv("NGSPICE_NEWTONTRACE"); ntmax = e ? atol(e) : 0; }
-                if (ntshown < ntmax) {
-                    CKTnode *nd = ckt->CKTnodes;
-                    int k, nviol = 0, kr = 0, kv = 0, ki = 0;
-                    int sz = SMPmatSize(ckt->CKTmatrix);
-                    double rmax = 0, dvmax = 0, dimax = 0;
-                    for (k = 1; k <= sz; k++) {
-                        double nw, od, d, tl;
-                        nd = nd->next;
-                        nw = ckt->CKTrhs[k];
-                        od = ckt->CKTrhsOld[k];
-                        d = fabs(nw - od);
-                        if (nd->type == SP_VOLTAGE) {
-                            tl = ckt->CKTreltol * MAX(fabs(od), fabs(nw)) + ckt->CKTvoltTol;
-                            if (d > dvmax) { dvmax = d; kv = k; }
-                        } else {
-                            tl = ckt->CKTreltol * MAX(fabs(od), fabs(nw)) + ckt->CKTabstol;
-                            if (d > dimax) { dimax = d; ki = k; }
-                        }
-                        if (d > tl) nviol++;
-                        if (d / tl > rmax) { rmax = d / tl; kr = k; }
-                    }
-                    ntshown++;
-                    fprintf(stderr, "NT it=%d mode=%s loadnc=%d nviol=%d maxratio=%.3e at %s"
-                            " | maxdv=%.3e at %s (%.4e -> %.4e) | maxdi=%.3e at %s\n", iterno,
-                            (ckt->CKTmode & MODEINITJCT) ? "JCT" :
-                            (ckt->CKTmode & MODEINITFIX) ? "FIX" :
-                            (ckt->CKTmode & MODEINITFLOAT) ? "FLOAT" : "other",
-                            ckt->CKTnoncon, nviol, rmax, kr ? CKTnodName(ckt, kr) : "-",
-                            dvmax, kv ? CKTnodName(ckt, kv) : "-",
-                            kv ? ckt->CKTrhsOld[kv] : 0.0, kv ? ckt->CKTrhs[kv] : 0.0,
-                            dimax, ki ? CKTnodName(ckt, ki) : "-");
-                }
-            }
-
-            /* fork-lite diagnostic: NGSPICE_VTRACE=t0 tabulates why each iteration
-               is declared non-converged (load limiting vs voltage/current tests) */
-            {
-                static double wt0 = -1; static long wshown = 0;
-                if (wt0 < 0) { const char *e = getenv("NGSPICE_VTRACE"); wt0 = e ? atof(e) : 1e300; }
-                if (ckt->CKTtime >= wt0 && wshown < 600) {
-                    int loadnc = ckt->CKTnoncon, conv = -1;
-                    if (loadnc == 0 && iterno != 1)
-                        conv = NIconvTest(ckt);
-                    wshown++;
-                    fprintf(stderr, "ST WHY t=%.6e it=%d loadnoncon=%d convtest=%d node=%s elt=%s\n", ckt->CKTtime, iterno,
-                            loadnc, conv, ckt->CKTtroubleNode ? CKTnodName(ckt, ckt->CKTtroubleNode) : "-",
-                            ckt->CKTtroubleElt ? ckt->CKTtroubleElt->GENname : "-");
-                    if (loadnc == 0 && iterno != 1)
-                        ckt->CKTnoncon = conv;
-                    else
-                        ckt->CKTnoncon = 1;
-                    goto why_done;
-                }
-            }
             if ((ckt->CKTnoncon == 0) && (iterno != 1))
                 ckt->CKTnoncon = NIconvTest(ckt);
             else
                 ckt->CKTnoncon = 1;
-            why_done:;
 
 #ifdef STEPDEBUG
             printf("noncon is %d\n", ckt->CKTnoncon);
@@ -404,38 +315,13 @@ NIiter(CKTcircuit *ckt, int maxIter)
          * its range of validity.  absdv (0.5 V) and reldv (2.0) are the
          * defaults of the existing options.
          */
-        if ((ckt->CKTnodeDamping != 0 || dampwin > 0 || dampafter > 0) &&
+        if ((ckt->CKTnodeDamping != 0) &&
             (ckt->CKTnoncon != 0) &&
             (ckt->CKTmode & (MODETRANOP | MODEDCOP | MODEDCTRANCURVE)) &&
             (iterno > 1))
         {
             CKTnode *node;
             double diff, lim, damp_factor = 1.0;
-            if (dampwin > 0) {
-                /* Window damping: only the nodes whose new value would be
-                 * outside |v| <= W (CKTsourceWindows(): per part of the circuit), limit the
-                 * update.  Such a node may reach the window edge, and from
-                 * outside it may move max(absdv, reldv * |v|), so that a
-                 * genuine large voltage is still reached geometrically. */
-                double *Wn = CKTsourceWindows(ckt, dampwin);
-                for (node = ckt->CKTnodes->next; node; node = node->next)
-                    if (node->type == SP_VOLTAGE) {
-                        double W = Wn[node->number];
-                        double vo = ckt->CKTrhsOld[node->number];
-                        double vn = ckt->CKTrhs[node->number];
-                        if (fabs(vn) <= W)
-                            continue;
-                        diff = fabs(vn - vo);
-                        if (fabs(vo) < W)   /* inside: stop at the edge */
-                            lim = MAX(ckt->CKTabsDv, fabs((vn > 0 ? W : -W) - vo));
-                        else                /* outside: grow geometrically */
-                            lim = MAX(ckt->CKTabsDv, ckt->CKTrelDv * fabs(vo));
-                        if (diff > lim && lim / diff < damp_factor)
-                            damp_factor = lim / diff;
-                    }
-            }
-            if ((dampwin <= 0 && dampafter <= 0 && ckt->CKTnodeDamping) ||
-                (dampafter > 0 && iterno > dampafter))
             for (node = ckt->CKTnodes->next; node; node = node->next)
                 if (node->type == SP_VOLTAGE) {
                     diff = fabs(ckt->CKTrhs[node->number] - ckt->CKTrhsOld[node->number]);
