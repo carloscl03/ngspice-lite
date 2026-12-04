@@ -43,7 +43,7 @@
  * Options (.spiceinit / .control `set`):
  *   num_threads=auto        enable (or environment NGSPICE_THREADS=auto)
  *   autotune_max=N          largest count tried (default: online CPUs)
- *   autotune_tol=R          tolerance of the decision (default 0.05)
+ *   autotune_tol=R          tolerance of the decision (default 0.02)
  *   autotune_prune=R        drop candidates slower than R x best (1.25)
  *   autotune_block=N        measured iterations per block (6)
  *   autotune_rounds=N       rounds of the first exploration (3)
@@ -52,8 +52,8 @@
  *   autotune_cache=PATH     decision cache, "off" to disable
  *                           (default $HOME/.cache/ngspice-lite/autotune.txt;
  *                           environment NGSPICE_TUNE_CACHE overrides)
- * Diagnostics: NGSPICE_TUNETRACE=1 prints every block, every pruning and
- * decision with the medians, and at exit the iterations and time spent
+ * Diagnostics: NGSPICE_TUNETRACE=1 prints the medians of every round, every
+ * pruning and decision, and at exit the iterations and time spent
  * with each thread count. Without it only one "Note:" line per decision.
  *
  * Note: different thread counts sum the shared matrix entries in a
@@ -574,7 +574,7 @@ void ngtune_setup(CKTcircuit *ckt, int capacity)
     nt.maxthreads = nt.usepool ? capacity : ngtune_max_threads();
 
     if (!cp_getvar("autotune_tol", CP_REAL, &nt.tol, 0) || nt.tol < 0)
-        nt.tol = 0.05;
+        nt.tol = 0.02;
     if (!cp_getvar("autotune_prune", CP_REAL, &nt.prune, 0) || nt.prune < 1.0)
         nt.prune = 1.25;
     if (!cp_getvar("autotune_block", CP_NUM, &nt.block, 0) || nt.block < 1)
