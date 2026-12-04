@@ -207,6 +207,9 @@ struct CKTcircuit {
                                    CKTcurConvMax times in a step (default); `set curconv` */
     int CKTcurConvMax;           /* `set curconvmax`, default 10 */
     int CKTcurConvFails;         /* consecutive current-only failures (reset when they pass) */
+    char *CKTconvVolt;           /* fork-lite: per equation, 1 = node voltage, for NIconvTest
+                                    (built on first use, freed with the matrix) */
+    int CKTconvVoltSize;
     int CKTdcMaxIter;           /* iteration limit for dc op.  (itl1) */
     int CKTdcTrcvMaxIter;       /* iteration limit for dc tran. curv
                                    (itl2) */

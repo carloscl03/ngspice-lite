@@ -20,6 +20,8 @@ NIdestroy(CKTcircuit *ckt)
 	SMPdestroy(ckt->CKTmatrix);
     FREE(ckt->CKTmatrix);
     if(ckt->CKTrhs)         FREE(ckt->CKTrhs);
+    FREE(ckt->CKTconvVolt);
+    ckt->CKTconvVoltSize = 0;
     if(ckt->CKTrhsOld)      FREE(ckt->CKTrhsOld);
     if(ckt->CKTrhsSpare)    FREE(ckt->CKTrhsSpare);
     if(ckt->CKTirhs)        FREE(ckt->CKTirhs);

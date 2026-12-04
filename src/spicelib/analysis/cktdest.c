@@ -85,6 +85,7 @@ CKTdestroy(CKTcircuit *ckt)
 
     FREE(ckt->CKTrhs);
     FREE(ckt->CKTrhsOld);
+    FREE(ckt->CKTconvVolt);
     FREE(ckt->CKTrhsSpare);
     FREE(ckt->CKTirhs);
     FREE(ckt->CKTirhsOld);

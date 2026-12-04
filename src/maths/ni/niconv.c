@@ -26,6 +26,8 @@ NIconvTest(CKTcircuit *ckt)
     double old;
     double new;
     double tol;
+    const char *volt;
+    const double *rhs, *rhsOld;
     static int nancount = 0;
 
     node = ckt->CKTnodes;
@@ -37,10 +39,24 @@ NIconvTest(CKTcircuit *ckt)
         printf("chk for convergence:   %s    new: %g    old: %g\n",CKTnodName(ckt,i),new,old);
     }
 #endif /* STEPDEBUG */
+    /* fork-lite: the node type of every equation is cached in a flat array;
+       walking the node list on every call cost about one cache miss per
+       equation, more than the test itself */
+    if (!ckt->CKTconvVolt || ckt->CKTconvVoltSize != size) {
+        FREE(ckt->CKTconvVolt);
+        ckt->CKTconvVolt = TMALLOC(char, size + 1);
+        for (i = 1; i <= size; i++) {
+            node = node->next;
+            ckt->CKTconvVolt[i] = (node->type == SP_VOLTAGE);
+        }
+        ckt->CKTconvVoltSize = size;
+    }
+    volt = ckt->CKTconvVolt;
+    rhs = ckt->CKTrhs;
+    rhsOld = ckt->CKTrhsOld;
     for (i=1;i<=size;i++) {
-        node = node->next;
-        new =  ckt->CKTrhs [i] ;
-        old =  ckt->CKTrhsOld [i] ;
+        new =  rhs [i] ;
+        old =  rhsOld [i] ;
         if (isnan(new)) {
             if (ft_ngdebug && nancount < 10) {
                 fprintf(stderr, "Warning: non-convergence, node %s is nan\n", CKTnodName(ckt, i));
@@ -52,7 +68,7 @@ NIconvTest(CKTcircuit *ckt)
             }
             return 1;
         }
-        if(node->type == SP_VOLTAGE) {
+        if (volt[i]) {
             tol =  ckt->CKTreltol * (MAX(fabs(old),fabs(new))) +
                     ckt->CKTvoltTol;
             if (fabs(new-old) >tol ) {
@@ -69,7 +85,7 @@ NIconvTest(CKTcircuit *ckt)
                     ckt->CKTabstol;
             if (fabs(new-old) >tol ) {
 #ifdef STEPDEBUG
-                printf(" non-convergence at node (type=%d) %s (fabs(new-old)>tol --> fabs(%g-%g)>%g)\n",node->type,CKTnodName(ckt,i),new,old,tol);
+                printf(" non-convergence at node (current) %s (fabs(new-old)>tol --> fabs(%g-%g)>%g)\n",CKTnodName(ckt,i),new,old,tol);
                 printf("    reltol: %g    abstol: %g   (tol=reltol*(MAX(fabs(old),fabs(new))) + abstol)\n",ckt->CKTreltol,ckt->CKTabstol);
 #endif /* STEPDEBUG */
                 ckt->CKTtroubleNode = i;
