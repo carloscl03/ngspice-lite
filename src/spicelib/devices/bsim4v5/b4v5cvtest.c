@@ -86,6 +86,18 @@ double tol0, tol1, tol2, tol3, tol4, tol5, tol6;
               delvbd_jct = (!here->BSIM4v5rbodyMod) ? delvbd : delvdbd;
               delvbs_jct = (!here->BSIM4v5rbodyMod) ? delvbs : delvsbs;
 
+              /* fork-lite: when every voltage is the one the last load used
+                 (always the case unless that load limited a voltage, and then
+                 NIconvTest does not get here), each predicted current below
+                 is its total plus terms g * 0, and with abstol > 0 every
+                 tolerance is positive, so no test can fail: skip reading
+                 the conductances and currents of the instance. */
+              if (delvbd == 0.0 && delvdbd == 0.0 && delvgd == 0.0 &&
+                  delvds == 0.0 && delvgs == 0.0 && delvbs == 0.0 &&
+                  delvsbs == 0.0 && delvses == 0.0 && delvded == 0.0 &&
+                  ckt->CKTabstol > 0.0)
+                  return 0;
+
               if (here->BSIM4v5mode >= 0)
               {   Idtot = here->BSIM4v5cd + here->BSIM4v5csub - here->BSIM4v5cbd
 			+ here->BSIM4v5Igidl;
