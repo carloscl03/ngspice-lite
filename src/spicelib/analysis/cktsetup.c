@@ -103,7 +103,7 @@ CKTsetup(CKTcircuit *ckt)
 
 #ifdef USE_OMP
     if (ngtune_requested()) {
-        /* gpu-experimental: `set num_threads=auto` - create the pool with the
+        /* fork-lite: `set num_threads=auto` - create the pool with the
            largest count and let ngtune.c pick the count on line from
            measured Newton iterations (ngpool_set_limit, no thread churn) */
         int cap;

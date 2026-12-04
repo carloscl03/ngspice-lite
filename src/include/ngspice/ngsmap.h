@@ -1,4 +1,4 @@
-/* gpu-experimental: dense ids for matrix-entry pointers.
+/* fork-lite: dense ids for matrix-entry pointers.
 
    The parallel-stamp tables (BSIM4v5, CAP) need, for every matrix pointer a
    device holds, "which thread range touches it" and "which shared slot it

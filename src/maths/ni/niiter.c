@@ -69,7 +69,7 @@ NIiter(CKTcircuit *ckt, int maxIter)
 
     for (;;) {
 
-        /* gpu-experimental: num_threads=auto measures every Newton iteration
+        /* fork-lite: num_threads=auto measures every Newton iteration
            and may change the thread count here, between two iterations */
         ngtune_iter(ckt);
 
