@@ -5558,6 +5558,40 @@ BSIM4v5ReduceItem(int r, void *arg)
     return 0;
 }
 
+/* Software prefetch for the fused load. The instances are 4.5 kB apart, so
+   each one starts on a new page, where the hardware prefetcher does not
+   follow, and the evaluation stalls on every hot line of the next instance.
+   While one instance is evaluated, the hot fields of the one two places
+   ahead and the state-vector blocks of the next one are requested; the
+   states use the next instance because their address needs its state index,
+   whose line was requested one step earlier. No effect on the results. */
+#define BSIM4V5_HOT_BYTES (offsetof(BSIM4v5instance, BSIM4v5gNodePrime) + 64)
+
+static inline void
+BSIM4v5PrefetchInst(const BSIM4v5instance *p)
+{
+    const char *b = (const char *) p;
+    size_t k;
+    for (k = 0; k < BSIM4V5_HOT_BYTES; k += 64)
+        __builtin_prefetch(b + k, 1, 3);
+}
+
+static inline void
+BSIM4v5PrefetchStates(const BSIM4v5instance *p, const CKTcircuit *ckt)
+{
+    int s = p->BSIM4v5states, k;
+    if (!ckt->CKTstate0 || !ckt->CKTstate1 || !ckt->CKTstate2)
+        return;
+    for (k = 0; k < BSIM4v5numStates; k += 8) {
+        __builtin_prefetch(ckt->CKTstate0 + s + k, 1, 3);
+        __builtin_prefetch(ckt->CKTstate1 + s + k, 0, 3);
+        __builtin_prefetch(ckt->CKTstate2 + s + k, 0, 3);
+    }
+    __builtin_prefetch(ckt->CKTstate0 + s + BSIM4v5numStates - 1, 1, 3);
+    __builtin_prefetch(ckt->CKTstate1 + s + BSIM4v5numStates - 1, 0, 3);
+    __builtin_prefetch(ckt->CKTstate2 + s + BSIM4v5numStates - 1, 0, 3);
+}
+
 static int
 BSIM4v5FuseItem(int t, void *arg)
 {
@@ -5570,7 +5604,12 @@ BSIM4v5FuseItem(int t, void *arg)
     for (i = lo; i < hi; i += j->chunk) {
         int e = i + j->chunk < hi ? i + j->chunk : hi;
         for (c = i; c < e; c++) {
-            int le = BSIM4v5LoadOMP(j->inst[c], j->ckt, &fz_sv[c - i]);
+            int le;
+            if (c + 2 < hi)
+                BSIM4v5PrefetchInst(j->inst[c + 2]);
+            if (c + 1 < hi)
+                BSIM4v5PrefetchStates(j->inst[c + 1], j->ckt);
+            le = BSIM4v5LoadOMP(j->inst[c], j->ckt, &fz_sv[c - i]);
             if (le) err = le;
         }
         BSIM4v5StampRange(j->inst, i, e, rhs, fz_sv);
