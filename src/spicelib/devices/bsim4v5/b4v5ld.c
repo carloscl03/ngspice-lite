@@ -61,7 +61,7 @@
 static inline double b4v5_exp0(double x) { return x == 0.0 ? 1.0 : exp(x); }
 
 #ifdef USE_OMP
-int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt);
+int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt, struct BSIM4v5StampVals *sv);
 void BSIM4v5LoadRhsMat(GENmodel *inModel, CKTcircuit *ckt);
 void BSIM4v5StampTablesInvalidate(void);
 #endif
@@ -93,7 +93,7 @@ CKTcircuit *ckt)
 #pragma omp parallel for if (model->BSIM4v5InstCount >= ckt->CKTompMinInst)
     for (idx = 0; idx < model->BSIM4v5InstCount; idx++) {
         BSIM4v5instance *here = InstArray[idx];
-        int local_error = BSIM4v5LoadOMP(here, ckt);
+        int local_error = BSIM4v5LoadOMP(here, ckt, &here->BSIM4v5sv);
         if (local_error)
             error = local_error;
     }
@@ -104,7 +104,7 @@ CKTcircuit *ckt)
 }
 
 
-int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt) {
+int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt, struct BSIM4v5StampVals *sv) {
 BSIM4v5model *model = BSIM4v5modPtr(here);
 #else
 BSIM4v5model *model = (BSIM4v5model*)inModel;
@@ -250,6 +250,9 @@ int ByPass, ChargeComputationNeeded, error, Check, Check1, Check2;
 
  double m;
 
+#ifdef USE_OMP
+sv->skip = 1;   /* until the stamp values below are complete */
+#endif
 ScalingFactor = 1.0e-9;
 ChargeComputationNeeded =  
                  ((ckt->CKTmode & (MODEDCTRANCURVE | MODEAC | MODETRAN | MODEINITSMSIG)) ||
@@ -4621,36 +4624,37 @@ line900:
    	       m = here->BSIM4v5m;
 
 #ifdef USE_OMP
-       here->BSIM4v5rhsdPrime = m * (ceqjd - ceqbd + ceqgdtot
+       sv->skip = 0;
+       sv->BSIM4v5rhsdPrime = m * (ceqjd - ceqbd + ceqgdtot
                                                     - ceqdrn - ceqqd + Idtoteq);
-       here->BSIM4v5rhsgPrime = m * (ceqqg - ceqgcrg + Igtoteq);
+       sv->BSIM4v5rhsgPrime = m * (ceqqg - ceqgcrg + Igtoteq);
 
        if (here->BSIM4v5rgateMod == 2)
-           here->BSIM4v5rhsgExt = m * ceqgcrg;
+           sv->BSIM4v5rhsgExt = m * ceqgcrg;
        else if (here->BSIM4v5rgateMod == 3)
-               here->BSIM4v5grhsMid = m * (ceqqgmid + ceqgcrg);
+               sv->BSIM4v5grhsMid = m * (ceqqgmid + ceqgcrg);
 
        if (!here->BSIM4v5rbodyMod)
-       {   here->BSIM4v5rhsbPrime = m * (ceqbd + ceqbs - ceqjd
+       {   sv->BSIM4v5rhsbPrime = m * (ceqbd + ceqbs - ceqjd
                                                         - ceqjs - ceqqb + Ibtoteq);
-           here->BSIM4v5rhssPrime = m * (ceqdrn - ceqbs + ceqjs
+           sv->BSIM4v5rhssPrime = m * (ceqdrn - ceqbs + ceqjs
                               + ceqqg + ceqqb + ceqqd + ceqqgmid - ceqgstot + Istoteq);
         }
         else
-        {   here->BSIM4v5rhsdb = m * (ceqjd + ceqqjd);
-            here->BSIM4v5rhsbPrime = m * (ceqbd + ceqbs - ceqqb + Ibtoteq);
-            here->BSIM4v5rhssb = m * (ceqjs + ceqqjs);
-            here->BSIM4v5rhssPrime = m * (ceqdrn - ceqbs + ceqjs + ceqqd
+        {   sv->BSIM4v5rhsdb = m * (ceqjd + ceqqjd);
+            sv->BSIM4v5rhsbPrime = m * (ceqbd + ceqbs - ceqqb + Ibtoteq);
+            sv->BSIM4v5rhssb = m * (ceqjs + ceqqjs);
+            sv->BSIM4v5rhssPrime = m * (ceqdrn - ceqbs + ceqjs + ceqqd
                 + ceqqg + ceqqb + ceqqjd + ceqqjs + ceqqgmid - ceqgstot + Istoteq);
         }
 
         if (model->BSIM4v5rdsMod)
-        {   here->BSIM4v5rhsd = m * ceqgdtot;
-            here->BSIM4v5rhss = m * ceqgstot;
+        {   sv->BSIM4v5rhsd = m * ceqgdtot;
+            sv->BSIM4v5rhss = m * ceqgstot;
         }
 
         if (here->BSIM4v5trnqsMod)
-           here->BSIM4v5rhsq = m * (cqcheq - cqdef);
+           sv->BSIM4v5rhsq = m * (cqcheq - cqdef);
 #else
            (*(ckt->CKTrhs + here->BSIM4v5dNodePrime) += m * (ceqjd - ceqbd + ceqgdtot
                                                     - ceqdrn - ceqqd + Idtoteq));
@@ -4709,94 +4713,94 @@ line900:
 
 #ifdef USE_OMP
        if (here->BSIM4v5rgateMod == 1)
-       {   here->BSIM4v5_1 = m * geltd;
-           here->BSIM4v5_2 = m * geltd;
-           here->BSIM4v5_3 = m * geltd;
-           here->BSIM4v5_4 = m * (gcggb + geltd - ggtg + gIgtotg);
-           here->BSIM4v5_5 = m * (gcgdb - ggtd + gIgtotd);
-           here->BSIM4v5_6 = m * (gcgsb - ggts + gIgtots);
-           here->BSIM4v5_7 = m * (gcgbb - ggtb + gIgtotb);
+       {   sv->BSIM4v5_1 = m * geltd;
+           sv->BSIM4v5_2 = m * geltd;
+           sv->BSIM4v5_3 = m * geltd;
+           sv->BSIM4v5_4 = m * (gcggb + geltd - ggtg + gIgtotg);
+           sv->BSIM4v5_5 = m * (gcgdb - ggtd + gIgtotd);
+           sv->BSIM4v5_6 = m * (gcgsb - ggts + gIgtots);
+           sv->BSIM4v5_7 = m * (gcgbb - ggtb + gIgtotb);
        } /* WDLiu: gcrg already subtracted from all gcrgg below */
        else if (here->BSIM4v5rgateMod == 2)
-       {   here->BSIM4v5_8 = m * gcrg;
-           here->BSIM4v5_9 = m * gcrgg;
-           here->BSIM4v5_10 = m * gcrgd;
-           here->BSIM4v5_11 = m * gcrgs;
-           here->BSIM4v5_12 = m * gcrgb;
+       {   sv->BSIM4v5_8 = m * gcrg;
+           sv->BSIM4v5_9 = m * gcrgg;
+           sv->BSIM4v5_10 = m * gcrgd;
+           sv->BSIM4v5_11 = m * gcrgs;
+           sv->BSIM4v5_12 = m * gcrgb;
 
-           here->BSIM4v5_13 = m * gcrg;
-           here->BSIM4v5_14 = m * (gcggb  - gcrgg - ggtg + gIgtotg);
-           here->BSIM4v5_15 = m * (gcgdb - gcrgd - ggtd + gIgtotd);
-           here->BSIM4v5_16 = m * (gcgsb - gcrgs - ggts + gIgtots);
-           here->BSIM4v5_17 = m * (gcgbb - gcrgb - ggtb + gIgtotb);
+           sv->BSIM4v5_13 = m * gcrg;
+           sv->BSIM4v5_14 = m * (gcggb  - gcrgg - ggtg + gIgtotg);
+           sv->BSIM4v5_15 = m * (gcgdb - gcrgd - ggtd + gIgtotd);
+           sv->BSIM4v5_16 = m * (gcgsb - gcrgs - ggts + gIgtots);
+           sv->BSIM4v5_17 = m * (gcgbb - gcrgb - ggtb + gIgtotb);
        }
        else if (here->BSIM4v5rgateMod == 3)
-       {   here->BSIM4v5_18 = m * geltd;
-           here->BSIM4v5_19 = m * geltd;
-           here->BSIM4v5_20 = m * geltd;
-           here->BSIM4v5_21 = m * (geltd + gcrg + gcgmgmb);
+       {   sv->BSIM4v5_18 = m * geltd;
+           sv->BSIM4v5_19 = m * geltd;
+           sv->BSIM4v5_20 = m * geltd;
+           sv->BSIM4v5_21 = m * (geltd + gcrg + gcgmgmb);
 
-           here->BSIM4v5_22 = m * (gcrgd + gcgmdb);
-           here->BSIM4v5_23 = m * gcrgg;
-           here->BSIM4v5_24 = m * (gcrgs + gcgmsb);
-           here->BSIM4v5_25 = m * (gcrgb + gcgmbb);
+           sv->BSIM4v5_22 = m * (gcrgd + gcgmdb);
+           sv->BSIM4v5_23 = m * gcrgg;
+           sv->BSIM4v5_24 = m * (gcrgs + gcgmsb);
+           sv->BSIM4v5_25 = m * (gcrgb + gcgmbb);
 
-           here->BSIM4v5_26 = m * gcdgmb;
-           here->BSIM4v5_27 = m * gcrg;
-           here->BSIM4v5_28 = m * gcsgmb;
-           here->BSIM4v5_29 = m * gcbgmb;
+           sv->BSIM4v5_26 = m * gcdgmb;
+           sv->BSIM4v5_27 = m * gcrg;
+           sv->BSIM4v5_28 = m * gcsgmb;
+           sv->BSIM4v5_29 = m * gcbgmb;
 
-           here->BSIM4v5_30 = m * (gcggb - gcrgg - ggtg + gIgtotg);
-           here->BSIM4v5_31 = m * (gcgdb - gcrgd - ggtd + gIgtotd);
-           here->BSIM4v5_32 = m * (gcgsb - gcrgs - ggts + gIgtots);
-           here->BSIM4v5_33 = m * (gcgbb - gcrgb - ggtb + gIgtotb);
+           sv->BSIM4v5_30 = m * (gcggb - gcrgg - ggtg + gIgtotg);
+           sv->BSIM4v5_31 = m * (gcgdb - gcrgd - ggtd + gIgtotd);
+           sv->BSIM4v5_32 = m * (gcgsb - gcrgs - ggts + gIgtots);
+           sv->BSIM4v5_33 = m * (gcgbb - gcrgb - ggtb + gIgtotb);
        }
        else
-       {   here->BSIM4v5_34 = m * (gcggb - ggtg + gIgtotg);
-           here->BSIM4v5_35 = m * (gcgdb - ggtd + gIgtotd);
-           here->BSIM4v5_36 = m * (gcgsb - ggts + gIgtots);
-           here->BSIM4v5_37 = m * (gcgbb - ggtb + gIgtotb);
+       {   sv->BSIM4v5_34 = m * (gcggb - ggtg + gIgtotg);
+           sv->BSIM4v5_35 = m * (gcgdb - ggtd + gIgtotd);
+           sv->BSIM4v5_36 = m * (gcgsb - ggts + gIgtots);
+           sv->BSIM4v5_37 = m * (gcgbb - ggtb + gIgtotb);
        }
 
        if (model->BSIM4v5rdsMod)
-       {   here->BSIM4v5_38 = m * gdtotg;
-           here->BSIM4v5_39 = m * gdtots;
-           here->BSIM4v5_40 = m * gdtotb;
-           here->BSIM4v5_41 = m * gstotd;
-           here->BSIM4v5_42 = m * gstotg;
-           here->BSIM4v5_43 = m * gstotb;
+       {   sv->BSIM4v5_38 = m * gdtotg;
+           sv->BSIM4v5_39 = m * gdtots;
+           sv->BSIM4v5_40 = m * gdtotb;
+           sv->BSIM4v5_41 = m * gstotd;
+           sv->BSIM4v5_42 = m * gstotg;
+           sv->BSIM4v5_43 = m * gstotb;
        }
 
-       here->BSIM4v5_44 = m * (gdpr + here->BSIM4v5gds + here->BSIM4v5gbd + T1 * ddxpart_dVd
+       sv->BSIM4v5_44 = m * (gdpr + here->BSIM4v5gds + here->BSIM4v5gbd + T1 * ddxpart_dVd
                                    - gdtotd + RevSum + gcddb + gbdpdp + dxpart * ggtd - gIdtotd);
-       here->BSIM4v5_45 = m * (gdpr + gdtot);
-       here->BSIM4v5_46 = m * (Gm + gcdgb - gdtotg + gbdpg - gIdtotg
+       sv->BSIM4v5_45 = m * (gdpr + gdtot);
+       sv->BSIM4v5_46 = m * (Gm + gcdgb - gdtotg + gbdpg - gIdtotg
                                    + dxpart * ggtg + T1 * ddxpart_dVg);
-       here->BSIM4v5_47 = m * (here->BSIM4v5gds + gdtots - dxpart * ggts + gIdtots
+       sv->BSIM4v5_47 = m * (here->BSIM4v5gds + gdtots - dxpart * ggts + gIdtots
                                    - T1 * ddxpart_dVs + FwdSum - gcdsb - gbdpsp);
-       here->BSIM4v5_48 = m * (gjbd + gdtotb - Gmbs - gcdbb - gbdpb + gIdtotb
+       sv->BSIM4v5_48 = m * (gjbd + gdtotb - Gmbs - gcdbb - gbdpb + gIdtotb
                                    - T1 * ddxpart_dVb - dxpart * ggtb);
 
-       here->BSIM4v5_49 = m * (gdpr - gdtotd);
-       here->BSIM4v5_50 = m * (gdpr + gdtot);
+       sv->BSIM4v5_49 = m * (gdpr - gdtotd);
+       sv->BSIM4v5_50 = m * (gdpr + gdtot);
 
-       here->BSIM4v5_51 = m * (here->BSIM4v5gds + gstotd + RevSum - gcsdb - gbspdp
+       sv->BSIM4v5_51 = m * (here->BSIM4v5gds + gstotd + RevSum - gcsdb - gbspdp
                                    - T1 * dsxpart_dVd - sxpart * ggtd + gIstotd);
-       here->BSIM4v5_52 = m * (gcsgb - Gm - gstotg + gbspg + sxpart * ggtg
+       sv->BSIM4v5_52 = m * (gcsgb - Gm - gstotg + gbspg + sxpart * ggtg
                                    + T1 * dsxpart_dVg - gIstotg);
-       here->BSIM4v5_53 = m * (gspr + here->BSIM4v5gds + here->BSIM4v5gbs + T1 * dsxpart_dVs
+       sv->BSIM4v5_53 = m * (gspr + here->BSIM4v5gds + here->BSIM4v5gbs + T1 * dsxpart_dVs
                                    - gstots + FwdSum + gcssb + gbspsp + sxpart * ggts - gIstots);
-       here->BSIM4v5_54 = m * (gspr + gstot);
-       here->BSIM4v5_55 = m * (gjbs + gstotb + Gmbs - gcsbb - gbspb - sxpart * ggtb
+       sv->BSIM4v5_54 = m * (gspr + gstot);
+       sv->BSIM4v5_55 = m * (gjbs + gstotb + Gmbs - gcsbb - gbspb - sxpart * ggtb
                                    - T1 * dsxpart_dVb + gIstotb);
 
-       here->BSIM4v5_56 = m * (gspr - gstots);
-       here->BSIM4v5_57 = m * (gspr + gstot);
+       sv->BSIM4v5_56 = m * (gspr - gstots);
+       sv->BSIM4v5_57 = m * (gspr + gstot);
 
-       here->BSIM4v5_58 = m * (gcbdb - gjbd + gbbdp - gIbtotd);
-       here->BSIM4v5_59 = m * (gcbgb - here->BSIM4v5gbgs - gIbtotg);
-       here->BSIM4v5_60 = m * (gcbsb - gjbs + gbbsp - gIbtots);
-       here->BSIM4v5_61 = m * (gjbd + gjbs + gcbbb - here->BSIM4v5gbbs - gIbtotb);
+       sv->BSIM4v5_58 = m * (gcbdb - gjbd + gbbdp - gIbtotd);
+       sv->BSIM4v5_59 = m * (gcbgb - here->BSIM4v5gbgs - gIbtotg);
+       sv->BSIM4v5_60 = m * (gcbsb - gjbs + gbbsp - gIbtots);
+       sv->BSIM4v5_61 = m * (gjbd + gjbs + gcbbb - here->BSIM4v5gbbs - gIbtotb);
 
        ggidld = here->BSIM4v5ggidld;
        ggidlg = here->BSIM4v5ggidlg;
@@ -4806,64 +4810,64 @@ line900:
        ggislb = here->BSIM4v5ggislb;
 
        /* stamp gidl */
-       here->BSIM4v5_62 = m * ggidld;
-       here->BSIM4v5_63 = m * ggidlg;
-       here->BSIM4v5_64 = m * (ggidlg + ggidld + ggidlb);
-       here->BSIM4v5_65 = m * ggidlb;
-       here->BSIM4v5_66 = m * ggidld;
-       here->BSIM4v5_67 = m * ggidlg;
-       here->BSIM4v5_68 = m * (ggidlg + ggidld + ggidlb);
-       here->BSIM4v5_69 = m * ggidlb;
+       sv->BSIM4v5_62 = m * ggidld;
+       sv->BSIM4v5_63 = m * ggidlg;
+       sv->BSIM4v5_64 = m * (ggidlg + ggidld + ggidlb);
+       sv->BSIM4v5_65 = m * ggidlb;
+       sv->BSIM4v5_66 = m * ggidld;
+       sv->BSIM4v5_67 = m * ggidlg;
+       sv->BSIM4v5_68 = m * (ggidlg + ggidld + ggidlb);
+       sv->BSIM4v5_69 = m * ggidlb;
        /* stamp gisl */
-       here->BSIM4v5_70 = m * (ggisls + ggislg + ggislb);
-       here->BSIM4v5_71 = m * ggislg;
-       here->BSIM4v5_72 = m * ggisls;
-       here->BSIM4v5_73 = m * ggislb;
-       here->BSIM4v5_74 = m * (ggislg + ggisls + ggislb);
-       here->BSIM4v5_75 = m * ggislg;
-       here->BSIM4v5_76 = m * ggisls;
-       here->BSIM4v5_77 = m * ggislb;
+       sv->BSIM4v5_70 = m * (ggisls + ggislg + ggislb);
+       sv->BSIM4v5_71 = m * ggislg;
+       sv->BSIM4v5_72 = m * ggisls;
+       sv->BSIM4v5_73 = m * ggislb;
+       sv->BSIM4v5_74 = m * (ggislg + ggisls + ggislb);
+       sv->BSIM4v5_75 = m * ggislg;
+       sv->BSIM4v5_76 = m * ggisls;
+       sv->BSIM4v5_77 = m * ggislb;
 
        if (here->BSIM4v5rbodyMod)
-       {   here->BSIM4v5_78 = m * (gcdbdb - here->BSIM4v5gbd);
-           here->BSIM4v5_79 = m * (here->BSIM4v5gbs - gcsbsb);
+       {   sv->BSIM4v5_78 = m * (gcdbdb - here->BSIM4v5gbd);
+           sv->BSIM4v5_79 = m * (here->BSIM4v5gbs - gcsbsb);
 
-           here->BSIM4v5_80 = m * (gcdbdb - here->BSIM4v5gbd);
-           here->BSIM4v5_81 = m * (here->BSIM4v5gbd - gcdbdb
+           sv->BSIM4v5_80 = m * (gcdbdb - here->BSIM4v5gbd);
+           sv->BSIM4v5_81 = m * (here->BSIM4v5gbd - gcdbdb
                           + here->BSIM4v5grbpd + here->BSIM4v5grbdb);
-           here->BSIM4v5_82 = m * here->BSIM4v5grbpd;
-           here->BSIM4v5_83 = m * here->BSIM4v5grbdb;
+           sv->BSIM4v5_82 = m * here->BSIM4v5grbpd;
+           sv->BSIM4v5_83 = m * here->BSIM4v5grbdb;
 
-           here->BSIM4v5_84 = m * here->BSIM4v5grbpd;
-           here->BSIM4v5_85 = m * here->BSIM4v5grbpb;
-           here->BSIM4v5_86 = m * here->BSIM4v5grbps;
-           here->BSIM4v5_87 = m * (here->BSIM4v5grbpd + here->BSIM4v5grbps
+           sv->BSIM4v5_84 = m * here->BSIM4v5grbpd;
+           sv->BSIM4v5_85 = m * here->BSIM4v5grbpb;
+           sv->BSIM4v5_86 = m * here->BSIM4v5grbps;
+           sv->BSIM4v5_87 = m * (here->BSIM4v5grbpd + here->BSIM4v5grbps
                           + here->BSIM4v5grbpb);
            /* WDLiu: (gcbbb - here->BSIM4v5gbbs) already added to BPbpPtr */
 
-           here->BSIM4v5_88 = m * (gcsbsb - here->BSIM4v5gbs);
-           here->BSIM4v5_89 = m * here->BSIM4v5grbps;
-           here->BSIM4v5_90 = m * here->BSIM4v5grbsb;
-           here->BSIM4v5_91 = m * (here->BSIM4v5gbs - gcsbsb
+           sv->BSIM4v5_88 = m * (gcsbsb - here->BSIM4v5gbs);
+           sv->BSIM4v5_89 = m * here->BSIM4v5grbps;
+           sv->BSIM4v5_90 = m * here->BSIM4v5grbsb;
+           sv->BSIM4v5_91 = m * (here->BSIM4v5gbs - gcsbsb
                           + here->BSIM4v5grbps + here->BSIM4v5grbsb);
 
-           here->BSIM4v5_92 = m * here->BSIM4v5grbdb;
-           here->BSIM4v5_93 = m * here->BSIM4v5grbpb;
-           here->BSIM4v5_94 = m * here->BSIM4v5grbsb;
-           here->BSIM4v5_95 = m * (here->BSIM4v5grbsb + here->BSIM4v5grbdb
+           sv->BSIM4v5_92 = m * here->BSIM4v5grbdb;
+           sv->BSIM4v5_93 = m * here->BSIM4v5grbpb;
+           sv->BSIM4v5_94 = m * here->BSIM4v5grbsb;
+           sv->BSIM4v5_95 = m * (here->BSIM4v5grbsb + here->BSIM4v5grbdb
                            + here->BSIM4v5grbpb);
        }
 
            if (here->BSIM4v5trnqsMod)
-           {   here->BSIM4v5_96 = m * (gqdef + here->BSIM4v5gtau);
-               here->BSIM4v5_97 = m * (ggtg - gcqgb);
-               here->BSIM4v5_98 = m * (ggtd - gcqdb);
-               here->BSIM4v5_99 = m * (ggts - gcqsb);
-               here->BSIM4v5_100 = m * (ggtb - gcqbb);
+           {   sv->BSIM4v5_96 = m * (gqdef + here->BSIM4v5gtau);
+               sv->BSIM4v5_97 = m * (ggtg - gcqgb);
+               sv->BSIM4v5_98 = m * (ggtd - gcqdb);
+               sv->BSIM4v5_99 = m * (ggts - gcqsb);
+               sv->BSIM4v5_100 = m * (ggtb - gcqbb);
 
-               here->BSIM4v5_101 = m * dxpart * here->BSIM4v5gtau;
-               here->BSIM4v5_102 = m * sxpart * here->BSIM4v5gtau;
-               here->BSIM4v5_103 = m * here->BSIM4v5gtau;
+               sv->BSIM4v5_101 = m * dxpart * here->BSIM4v5gtau;
+               sv->BSIM4v5_102 = m * sxpart * here->BSIM4v5gtau;
+               sv->BSIM4v5_103 = m * here->BSIM4v5gtau;
            }
 #else
            if (here->BSIM4v5rgateMod == 1)
@@ -5042,185 +5046,190 @@ return(OK);
 /* fork-lite: stamp the instances [lo, hi) through their *PtrRed pointers
    into the matrix and into rhs (the circuit RHS, or a private copy) */
 static void
-BSIM4v5StampRange(BSIM4v5instance **InstArray, int lo, int hi, double *rhs)
+BSIM4v5StampRange(BSIM4v5instance **InstArray, int lo, int hi, double *rhs,
+                   const struct BSIM4v5StampVals *svbase)
 {
     int idx;
     BSIM4v5instance *here;
     BSIM4v5model *model;
+    const struct BSIM4v5StampVals *sv;
 
     for(idx = lo; idx < hi; idx++) {
        here = InstArray[idx];
        model = BSIM4v5modPtr(here);
+       sv = svbase ? &svbase[idx - lo] : &here->BSIM4v5sv;
+       if (sv->skip)
+           continue;
         /* Update b for Ax = b */
-           (*(rhs + here->BSIM4v5dNodePrime) += here->BSIM4v5rhsdPrime);
-           (*(rhs + here->BSIM4v5gNodePrime) -= here->BSIM4v5rhsgPrime);
+           (*(rhs + here->BSIM4v5dNodePrime) += sv->BSIM4v5rhsdPrime);
+           (*(rhs + here->BSIM4v5gNodePrime) -= sv->BSIM4v5rhsgPrime);
 
            if (here->BSIM4v5rgateMod == 2)
-               (*(rhs + here->BSIM4v5gNodeExt) -= here->BSIM4v5rhsgExt);
+               (*(rhs + here->BSIM4v5gNodeExt) -= sv->BSIM4v5rhsgExt);
            else if (here->BSIM4v5rgateMod == 3)
-               (*(rhs + here->BSIM4v5gNodeMid) -= here->BSIM4v5grhsMid);
+               (*(rhs + here->BSIM4v5gNodeMid) -= sv->BSIM4v5grhsMid);
 
            if (!here->BSIM4v5rbodyMod)
-           {   (*(rhs + here->BSIM4v5bNodePrime) += here->BSIM4v5rhsbPrime);
-               (*(rhs + here->BSIM4v5sNodePrime) += here->BSIM4v5rhssPrime);
+           {   (*(rhs + here->BSIM4v5bNodePrime) += sv->BSIM4v5rhsbPrime);
+               (*(rhs + here->BSIM4v5sNodePrime) += sv->BSIM4v5rhssPrime);
            }
            else
-           {   (*(rhs + here->BSIM4v5dbNode) -= here->BSIM4v5rhsdb);
-               (*(rhs + here->BSIM4v5bNodePrime) += here->BSIM4v5rhsbPrime);
-               (*(rhs + here->BSIM4v5sbNode) -= here->BSIM4v5rhssb);
-               (*(rhs + here->BSIM4v5sNodePrime) += here->BSIM4v5rhssPrime);
+           {   (*(rhs + here->BSIM4v5dbNode) -= sv->BSIM4v5rhsdb);
+               (*(rhs + here->BSIM4v5bNodePrime) += sv->BSIM4v5rhsbPrime);
+               (*(rhs + here->BSIM4v5sbNode) -= sv->BSIM4v5rhssb);
+               (*(rhs + here->BSIM4v5sNodePrime) += sv->BSIM4v5rhssPrime);
            }
 
            if (model->BSIM4v5rdsMod)
-           {   (*(rhs + here->BSIM4v5dNode) -= here->BSIM4v5rhsd);
-               (*(rhs + here->BSIM4v5sNode) += here->BSIM4v5rhss);
+           {   (*(rhs + here->BSIM4v5dNode) -= sv->BSIM4v5rhsd);
+               (*(rhs + here->BSIM4v5sNode) += sv->BSIM4v5rhss);
            }
 
            if (here->BSIM4v5trnqsMod)
-               *(rhs + here->BSIM4v5qNode) += here->BSIM4v5rhsq;
+               *(rhs + here->BSIM4v5qNode) += sv->BSIM4v5rhsq;
 
 
         /* Update A for Ax = b */
            if (here->BSIM4v5rgateMod == 1)
-           {   (*(here->BSIM4v5GEgePtrRed) += here->BSIM4v5_1);
-               (*(here->BSIM4v5GPgePtrRed) -= here->BSIM4v5_2);
-               (*(here->BSIM4v5GEgpPtrRed) -= here->BSIM4v5_3);
-               (*(here->BSIM4v5GPgpPtrRed) += here->BSIM4v5_4);
-               (*(here->BSIM4v5GPdpPtrRed) += here->BSIM4v5_5);
-               (*(here->BSIM4v5GPspPtrRed) += here->BSIM4v5_6);
-               (*(here->BSIM4v5GPbpPtrRed) += here->BSIM4v5_7);
+           {   (*(here->BSIM4v5GEgePtrRed) += sv->BSIM4v5_1);
+               (*(here->BSIM4v5GPgePtrRed) -= sv->BSIM4v5_2);
+               (*(here->BSIM4v5GEgpPtrRed) -= sv->BSIM4v5_3);
+               (*(here->BSIM4v5GPgpPtrRed) += sv->BSIM4v5_4);
+               (*(here->BSIM4v5GPdpPtrRed) += sv->BSIM4v5_5);
+               (*(here->BSIM4v5GPspPtrRed) += sv->BSIM4v5_6);
+               (*(here->BSIM4v5GPbpPtrRed) += sv->BSIM4v5_7);
            }
            else if (here->BSIM4v5rgateMod == 2)
-           {   (*(here->BSIM4v5GEgePtrRed) += here->BSIM4v5_8);
-               (*(here->BSIM4v5GEgpPtrRed) += here->BSIM4v5_9);
-               (*(here->BSIM4v5GEdpPtrRed) += here->BSIM4v5_10);
-               (*(here->BSIM4v5GEspPtrRed) += here->BSIM4v5_11);
-               (*(here->BSIM4v5GEbpPtrRed) += here->BSIM4v5_12);
+           {   (*(here->BSIM4v5GEgePtrRed) += sv->BSIM4v5_8);
+               (*(here->BSIM4v5GEgpPtrRed) += sv->BSIM4v5_9);
+               (*(here->BSIM4v5GEdpPtrRed) += sv->BSIM4v5_10);
+               (*(here->BSIM4v5GEspPtrRed) += sv->BSIM4v5_11);
+               (*(here->BSIM4v5GEbpPtrRed) += sv->BSIM4v5_12);
 
-               (*(here->BSIM4v5GPgePtrRed) -= here->BSIM4v5_13);
-               (*(here->BSIM4v5GPgpPtrRed) += here->BSIM4v5_14);
-               (*(here->BSIM4v5GPdpPtrRed) += here->BSIM4v5_15);
-               (*(here->BSIM4v5GPspPtrRed) += here->BSIM4v5_16);
-               (*(here->BSIM4v5GPbpPtrRed) += here->BSIM4v5_17);
+               (*(here->BSIM4v5GPgePtrRed) -= sv->BSIM4v5_13);
+               (*(here->BSIM4v5GPgpPtrRed) += sv->BSIM4v5_14);
+               (*(here->BSIM4v5GPdpPtrRed) += sv->BSIM4v5_15);
+               (*(here->BSIM4v5GPspPtrRed) += sv->BSIM4v5_16);
+               (*(here->BSIM4v5GPbpPtrRed) += sv->BSIM4v5_17);
            }
            else if (here->BSIM4v5rgateMod == 3)
-           {   (*(here->BSIM4v5GEgePtrRed) += here->BSIM4v5_18);
-               (*(here->BSIM4v5GEgmPtrRed) -= here->BSIM4v5_19);
-               (*(here->BSIM4v5GMgePtrRed) -= here->BSIM4v5_20);
-               (*(here->BSIM4v5GMgmPtrRed) += here->BSIM4v5_21);
+           {   (*(here->BSIM4v5GEgePtrRed) += sv->BSIM4v5_18);
+               (*(here->BSIM4v5GEgmPtrRed) -= sv->BSIM4v5_19);
+               (*(here->BSIM4v5GMgePtrRed) -= sv->BSIM4v5_20);
+               (*(here->BSIM4v5GMgmPtrRed) += sv->BSIM4v5_21);
 
-               (*(here->BSIM4v5GMdpPtrRed) += here->BSIM4v5_22);
-               (*(here->BSIM4v5GMgpPtrRed) += here->BSIM4v5_23);
-               (*(here->BSIM4v5GMspPtrRed) += here->BSIM4v5_24);
-               (*(here->BSIM4v5GMbpPtrRed) += here->BSIM4v5_25);
+               (*(here->BSIM4v5GMdpPtrRed) += sv->BSIM4v5_22);
+               (*(here->BSIM4v5GMgpPtrRed) += sv->BSIM4v5_23);
+               (*(here->BSIM4v5GMspPtrRed) += sv->BSIM4v5_24);
+               (*(here->BSIM4v5GMbpPtrRed) += sv->BSIM4v5_25);
 
-               (*(here->BSIM4v5DPgmPtrRed) += here->BSIM4v5_26);
-               (*(here->BSIM4v5GPgmPtrRed) -= here->BSIM4v5_27);
-               (*(here->BSIM4v5SPgmPtrRed) += here->BSIM4v5_28);
-               (*(here->BSIM4v5BPgmPtrRed) += here->BSIM4v5_29);
+               (*(here->BSIM4v5DPgmPtrRed) += sv->BSIM4v5_26);
+               (*(here->BSIM4v5GPgmPtrRed) -= sv->BSIM4v5_27);
+               (*(here->BSIM4v5SPgmPtrRed) += sv->BSIM4v5_28);
+               (*(here->BSIM4v5BPgmPtrRed) += sv->BSIM4v5_29);
 
-               (*(here->BSIM4v5GPgpPtrRed) += here->BSIM4v5_30);
-               (*(here->BSIM4v5GPdpPtrRed) += here->BSIM4v5_31);
-               (*(here->BSIM4v5GPspPtrRed) += here->BSIM4v5_32);
-               (*(here->BSIM4v5GPbpPtrRed) += here->BSIM4v5_33);
+               (*(here->BSIM4v5GPgpPtrRed) += sv->BSIM4v5_30);
+               (*(here->BSIM4v5GPdpPtrRed) += sv->BSIM4v5_31);
+               (*(here->BSIM4v5GPspPtrRed) += sv->BSIM4v5_32);
+               (*(here->BSIM4v5GPbpPtrRed) += sv->BSIM4v5_33);
            }
 
 
             else
-           {   (*(here->BSIM4v5GPgpPtrRed) += here->BSIM4v5_34);
-               (*(here->BSIM4v5GPdpPtrRed) += here->BSIM4v5_35);
-               (*(here->BSIM4v5GPspPtrRed) += here->BSIM4v5_36);
-               (*(here->BSIM4v5GPbpPtrRed) += here->BSIM4v5_37);
+           {   (*(here->BSIM4v5GPgpPtrRed) += sv->BSIM4v5_34);
+               (*(here->BSIM4v5GPdpPtrRed) += sv->BSIM4v5_35);
+               (*(here->BSIM4v5GPspPtrRed) += sv->BSIM4v5_36);
+               (*(here->BSIM4v5GPbpPtrRed) += sv->BSIM4v5_37);
            }
 
 
            if (model->BSIM4v5rdsMod)
-           {   (*(here->BSIM4v5DgpPtrRed) += here->BSIM4v5_38);
-               (*(here->BSIM4v5DspPtrRed) += here->BSIM4v5_39);
-               (*(here->BSIM4v5DbpPtrRed) += here->BSIM4v5_40);
-               (*(here->BSIM4v5SdpPtrRed) += here->BSIM4v5_41);
-               (*(here->BSIM4v5SgpPtrRed) += here->BSIM4v5_42);
-               (*(here->BSIM4v5SbpPtrRed) += here->BSIM4v5_43);
+           {   (*(here->BSIM4v5DgpPtrRed) += sv->BSIM4v5_38);
+               (*(here->BSIM4v5DspPtrRed) += sv->BSIM4v5_39);
+               (*(here->BSIM4v5DbpPtrRed) += sv->BSIM4v5_40);
+               (*(here->BSIM4v5SdpPtrRed) += sv->BSIM4v5_41);
+               (*(here->BSIM4v5SgpPtrRed) += sv->BSIM4v5_42);
+               (*(here->BSIM4v5SbpPtrRed) += sv->BSIM4v5_43);
            }
 
-           (*(here->BSIM4v5DPdpPtrRed) += here->BSIM4v5_44);
-           (*(here->BSIM4v5DPdPtrRed) -= here->BSIM4v5_45);
-           (*(here->BSIM4v5DPgpPtrRed) += here->BSIM4v5_46);
-           (*(here->BSIM4v5DPspPtrRed) -= here->BSIM4v5_47);
-           (*(here->BSIM4v5DPbpPtrRed) -= here->BSIM4v5_48);
+           (*(here->BSIM4v5DPdpPtrRed) += sv->BSIM4v5_44);
+           (*(here->BSIM4v5DPdPtrRed) -= sv->BSIM4v5_45);
+           (*(here->BSIM4v5DPgpPtrRed) += sv->BSIM4v5_46);
+           (*(here->BSIM4v5DPspPtrRed) -= sv->BSIM4v5_47);
+           (*(here->BSIM4v5DPbpPtrRed) -= sv->BSIM4v5_48);
 
-           (*(here->BSIM4v5DdpPtrRed) -= here->BSIM4v5_49);
-           (*(here->BSIM4v5DdPtrRed) += here->BSIM4v5_50);
+           (*(here->BSIM4v5DdpPtrRed) -= sv->BSIM4v5_49);
+           (*(here->BSIM4v5DdPtrRed) += sv->BSIM4v5_50);
 
-           (*(here->BSIM4v5SPdpPtrRed) -= here->BSIM4v5_51);
-           (*(here->BSIM4v5SPgpPtrRed) += here->BSIM4v5_52);
-           (*(here->BSIM4v5SPspPtrRed) += here->BSIM4v5_53);
-           (*(here->BSIM4v5SPsPtrRed) -= here->BSIM4v5_54);
-           (*(here->BSIM4v5SPbpPtrRed) -= here->BSIM4v5_55);
+           (*(here->BSIM4v5SPdpPtrRed) -= sv->BSIM4v5_51);
+           (*(here->BSIM4v5SPgpPtrRed) += sv->BSIM4v5_52);
+           (*(here->BSIM4v5SPspPtrRed) += sv->BSIM4v5_53);
+           (*(here->BSIM4v5SPsPtrRed) -= sv->BSIM4v5_54);
+           (*(here->BSIM4v5SPbpPtrRed) -= sv->BSIM4v5_55);
 
-           (*(here->BSIM4v5SspPtrRed) -= here->BSIM4v5_56);
-           (*(here->BSIM4v5SsPtrRed) += here->BSIM4v5_57);
+           (*(here->BSIM4v5SspPtrRed) -= sv->BSIM4v5_56);
+           (*(here->BSIM4v5SsPtrRed) += sv->BSIM4v5_57);
 
-           (*(here->BSIM4v5BPdpPtrRed) += here->BSIM4v5_58);
-           (*(here->BSIM4v5BPgpPtrRed) += here->BSIM4v5_59);
-           (*(here->BSIM4v5BPspPtrRed) += here->BSIM4v5_60);
-           (*(here->BSIM4v5BPbpPtrRed) += here->BSIM4v5_61);
+           (*(here->BSIM4v5BPdpPtrRed) += sv->BSIM4v5_58);
+           (*(here->BSIM4v5BPgpPtrRed) += sv->BSIM4v5_59);
+           (*(here->BSIM4v5BPspPtrRed) += sv->BSIM4v5_60);
+           (*(here->BSIM4v5BPbpPtrRed) += sv->BSIM4v5_61);
 
            /* stamp gidl */
-           (*(here->BSIM4v5DPdpPtrRed) += here->BSIM4v5_62);
-           (*(here->BSIM4v5DPgpPtrRed) += here->BSIM4v5_63);
-           (*(here->BSIM4v5DPspPtrRed) -= here->BSIM4v5_64);
-           (*(here->BSIM4v5DPbpPtrRed) += here->BSIM4v5_65);
-           (*(here->BSIM4v5BPdpPtrRed) -= here->BSIM4v5_66);
-           (*(here->BSIM4v5BPgpPtrRed) -= here->BSIM4v5_67);
-           (*(here->BSIM4v5BPspPtrRed) += here->BSIM4v5_68);
-           (*(here->BSIM4v5BPbpPtrRed) -= here->BSIM4v5_69);
+           (*(here->BSIM4v5DPdpPtrRed) += sv->BSIM4v5_62);
+           (*(here->BSIM4v5DPgpPtrRed) += sv->BSIM4v5_63);
+           (*(here->BSIM4v5DPspPtrRed) -= sv->BSIM4v5_64);
+           (*(here->BSIM4v5DPbpPtrRed) += sv->BSIM4v5_65);
+           (*(here->BSIM4v5BPdpPtrRed) -= sv->BSIM4v5_66);
+           (*(here->BSIM4v5BPgpPtrRed) -= sv->BSIM4v5_67);
+           (*(here->BSIM4v5BPspPtrRed) += sv->BSIM4v5_68);
+           (*(here->BSIM4v5BPbpPtrRed) -= sv->BSIM4v5_69);
             /* stamp gisl */
-           (*(here->BSIM4v5SPdpPtrRed) -= here->BSIM4v5_70);
-           (*(here->BSIM4v5SPgpPtrRed) += here->BSIM4v5_71);
-           (*(here->BSIM4v5SPspPtrRed) += here->BSIM4v5_72);
-           (*(here->BSIM4v5SPbpPtrRed) += here->BSIM4v5_73);
-           (*(here->BSIM4v5BPdpPtrRed) += here->BSIM4v5_74);
-           (*(here->BSIM4v5BPgpPtrRed) -= here->BSIM4v5_75);
-           (*(here->BSIM4v5BPspPtrRed) -= here->BSIM4v5_76);
-           (*(here->BSIM4v5BPbpPtrRed) -= here->BSIM4v5_77);
+           (*(here->BSIM4v5SPdpPtrRed) -= sv->BSIM4v5_70);
+           (*(here->BSIM4v5SPgpPtrRed) += sv->BSIM4v5_71);
+           (*(here->BSIM4v5SPspPtrRed) += sv->BSIM4v5_72);
+           (*(here->BSIM4v5SPbpPtrRed) += sv->BSIM4v5_73);
+           (*(here->BSIM4v5BPdpPtrRed) += sv->BSIM4v5_74);
+           (*(here->BSIM4v5BPgpPtrRed) -= sv->BSIM4v5_75);
+           (*(here->BSIM4v5BPspPtrRed) -= sv->BSIM4v5_76);
+           (*(here->BSIM4v5BPbpPtrRed) -= sv->BSIM4v5_77);
 
 
            if (here->BSIM4v5rbodyMod)
-           {   (*(here->BSIM4v5DPdbPtrRed) += here->BSIM4v5_78);
-               (*(here->BSIM4v5SPsbPtrRed) -= here->BSIM4v5_79);
+           {   (*(here->BSIM4v5DPdbPtrRed) += sv->BSIM4v5_78);
+               (*(here->BSIM4v5SPsbPtrRed) -= sv->BSIM4v5_79);
 
-               (*(here->BSIM4v5DBdpPtrRed) += here->BSIM4v5_80);
-               (*(here->BSIM4v5DBdbPtrRed) += here->BSIM4v5_81);
-               (*(here->BSIM4v5DBbpPtrRed) -= here->BSIM4v5_82);
-               (*(here->BSIM4v5DBbPtrRed) -= here->BSIM4v5_83);
+               (*(here->BSIM4v5DBdpPtrRed) += sv->BSIM4v5_80);
+               (*(here->BSIM4v5DBdbPtrRed) += sv->BSIM4v5_81);
+               (*(here->BSIM4v5DBbpPtrRed) -= sv->BSIM4v5_82);
+               (*(here->BSIM4v5DBbPtrRed) -= sv->BSIM4v5_83);
 
-               (*(here->BSIM4v5BPdbPtrRed) -= here->BSIM4v5_84);
-               (*(here->BSIM4v5BPbPtrRed) -= here->BSIM4v5_85);
-               (*(here->BSIM4v5BPsbPtrRed) -= here->BSIM4v5_86);
-               (*(here->BSIM4v5BPbpPtrRed) += here->BSIM4v5_87);
+               (*(here->BSIM4v5BPdbPtrRed) -= sv->BSIM4v5_84);
+               (*(here->BSIM4v5BPbPtrRed) -= sv->BSIM4v5_85);
+               (*(here->BSIM4v5BPsbPtrRed) -= sv->BSIM4v5_86);
+               (*(here->BSIM4v5BPbpPtrRed) += sv->BSIM4v5_87);
 
-               (*(here->BSIM4v5SBspPtrRed) += here->BSIM4v5_88);
-               (*(here->BSIM4v5SBbpPtrRed) -= here->BSIM4v5_89);
-               (*(here->BSIM4v5SBbPtrRed) -= here->BSIM4v5_90);
-               (*(here->BSIM4v5SBsbPtrRed) += here->BSIM4v5_91);
+               (*(here->BSIM4v5SBspPtrRed) += sv->BSIM4v5_88);
+               (*(here->BSIM4v5SBbpPtrRed) -= sv->BSIM4v5_89);
+               (*(here->BSIM4v5SBbPtrRed) -= sv->BSIM4v5_90);
+               (*(here->BSIM4v5SBsbPtrRed) += sv->BSIM4v5_91);
 
-               (*(here->BSIM4v5BdbPtrRed) -= here->BSIM4v5_92);
-               (*(here->BSIM4v5BbpPtrRed) -= here->BSIM4v5_93);
-               (*(here->BSIM4v5BsbPtrRed) -= here->BSIM4v5_94);
-               (*(here->BSIM4v5BbPtrRed) += here->BSIM4v5_95);
+               (*(here->BSIM4v5BdbPtrRed) -= sv->BSIM4v5_92);
+               (*(here->BSIM4v5BbpPtrRed) -= sv->BSIM4v5_93);
+               (*(here->BSIM4v5BsbPtrRed) -= sv->BSIM4v5_94);
+               (*(here->BSIM4v5BbPtrRed) += sv->BSIM4v5_95);
            }
 
            if (here->BSIM4v5trnqsMod)
-           {   (*(here->BSIM4v5QqPtrRed) += here->BSIM4v5_96);
-               (*(here->BSIM4v5QgpPtrRed) += here->BSIM4v5_97);
-               (*(here->BSIM4v5QdpPtrRed) += here->BSIM4v5_98);
-               (*(here->BSIM4v5QspPtrRed) += here->BSIM4v5_99);
-               (*(here->BSIM4v5QbpPtrRed) += here->BSIM4v5_100);
+           {   (*(here->BSIM4v5QqPtrRed) += sv->BSIM4v5_96);
+               (*(here->BSIM4v5QgpPtrRed) += sv->BSIM4v5_97);
+               (*(here->BSIM4v5QdpPtrRed) += sv->BSIM4v5_98);
+               (*(here->BSIM4v5QspPtrRed) += sv->BSIM4v5_99);
+               (*(here->BSIM4v5QbpPtrRed) += sv->BSIM4v5_100);
 
-               (*(here->BSIM4v5DPqPtrRed) += here->BSIM4v5_101);
-               (*(here->BSIM4v5SPqPtrRed) += here->BSIM4v5_102);
-               (*(here->BSIM4v5GPqPtrRed) -= here->BSIM4v5_103);
+               (*(here->BSIM4v5DPqPtrRed) += sv->BSIM4v5_101);
+               (*(here->BSIM4v5SPqPtrRed) += sv->BSIM4v5_102);
+               (*(here->BSIM4v5GPqPtrRed) -= sv->BSIM4v5_103);
            }
     }
 }
@@ -5469,7 +5478,7 @@ void BSIM4v5LoadRhsMat(GENmodel *inModel, CKTcircuit *ckt)
 
     if (!st.valid || st.nthreads != 1 || st.ninst != InstCount)
         stamp_tables_build(model, ckt, 1);
-    BSIM4v5StampRange(InstArray, 0, InstCount, ckt->CKTrhs);
+    BSIM4v5StampRange(InstArray, 0, InstCount, ckt->CKTrhs, NULL);
 }
 
 #endif
@@ -5522,6 +5531,10 @@ int BSIM4v5polyDepletion(
  * ---------------------------------------------------------------------- */
 #define BSIM4V5_FUSE_CHUNK 64
 
+/* per-thread staged stamp values of the chunk being evaluated: written by
+   BSIM4v5LoadOMP, added by BSIM4v5StampRange while still in cache */
+static __thread struct BSIM4v5StampVals fz_sv[BSIM4V5_FUSE_CHUNK];
+
 struct BSIM4v5FuseJob { BSIM4v5instance **inst; CKTcircuit *ckt; int chunk; int err; };
 
 struct BSIM4v5ReduceJob { CKTcircuit *ckt; int T; };
@@ -5557,10 +5570,10 @@ BSIM4v5FuseItem(int t, void *arg)
     for (i = lo; i < hi; i += j->chunk) {
         int e = i + j->chunk < hi ? i + j->chunk : hi;
         for (c = i; c < e; c++) {
-            int le = BSIM4v5LoadOMP(j->inst[c], j->ckt);
+            int le = BSIM4v5LoadOMP(j->inst[c], j->ckt, &fz_sv[c - i]);
             if (le) err = le;
         }
-        BSIM4v5StampRange(j->inst, i, e, rhs);
+        BSIM4v5StampRange(j->inst, i, e, rhs, fz_sv);
     }
     if (err) j->err = err;
     return err;

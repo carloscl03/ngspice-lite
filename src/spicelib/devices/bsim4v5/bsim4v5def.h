@@ -18,6 +18,132 @@ File: bsim4v5def.h
 #include "ngspice/complex.h"
 #include "ngspice/noisedef.h"         
 
+#ifdef USE_OMP
+/* fork-lite: the values one instance adds to the RHS and the matrix,
+   written by BSIM4v5LoadOMP and added by BSIM4v5StampRange. The fused
+   threaded load keeps them in a per-thread buffer of the chunk being
+   evaluated, which stays in cache; the serial path uses the copy in the
+   instance. Out of the instance's hot fields they no longer cost a
+   write-allocate and a write-back of ~500 bytes per instance and load. */
+struct BSIM4v5StampVals {
+    int skip;            /* 1: no values (MODEINITSMSIG, or an error) */
+    double BSIM4v5rhsdPrime;
+    double BSIM4v5rhsgPrime;
+    double BSIM4v5rhsbPrime;
+    double BSIM4v5rhssPrime;
+    double BSIM4v5rhsdb;
+    double BSIM4v5rhssb;
+    double BSIM4v5_34;
+    double BSIM4v5_35;
+    double BSIM4v5_36;
+    double BSIM4v5_37;
+    double BSIM4v5_44;
+    double BSIM4v5_45;
+    double BSIM4v5_46;
+    double BSIM4v5_47;
+    double BSIM4v5_48;
+    double BSIM4v5_49;
+    double BSIM4v5_50;
+    double BSIM4v5_51;
+    double BSIM4v5_52;
+    double BSIM4v5_53;
+    double BSIM4v5_54;
+    double BSIM4v5_55;
+    double BSIM4v5_56;
+    double BSIM4v5_57;
+    double BSIM4v5_58;
+    double BSIM4v5_59;
+    double BSIM4v5_60;
+    double BSIM4v5_61;
+    double BSIM4v5_62;
+    double BSIM4v5_63;
+    double BSIM4v5_64;
+    double BSIM4v5_65;
+    double BSIM4v5_66;
+    double BSIM4v5_67;
+    double BSIM4v5_68;
+    double BSIM4v5_69;
+    double BSIM4v5_70;
+    double BSIM4v5_71;
+    double BSIM4v5_72;
+    double BSIM4v5_73;
+    double BSIM4v5_74;
+    double BSIM4v5_75;
+    double BSIM4v5_76;
+    double BSIM4v5_77;
+    double BSIM4v5_78;
+    double BSIM4v5_79;
+    double BSIM4v5_80;
+    double BSIM4v5_81;
+    double BSIM4v5_82;
+    double BSIM4v5_83;
+    double BSIM4v5_84;
+    double BSIM4v5_85;
+    double BSIM4v5_86;
+    double BSIM4v5_87;
+    double BSIM4v5_88;
+    double BSIM4v5_89;
+    double BSIM4v5_90;
+    double BSIM4v5_91;
+    double BSIM4v5_92;
+    double BSIM4v5_93;
+    double BSIM4v5_94;
+    double BSIM4v5_95;
+    double BSIM4v5rhsgExt;
+    double BSIM4v5grhsMid;
+    double BSIM4v5rhsd;
+    double BSIM4v5rhss;
+    double BSIM4v5rhsq;
+    double BSIM4v5_1;
+    double BSIM4v5_2;
+    double BSIM4v5_3;
+    double BSIM4v5_4;
+    double BSIM4v5_5;
+    double BSIM4v5_6;
+    double BSIM4v5_7;
+    double BSIM4v5_8;
+    double BSIM4v5_9;
+    double BSIM4v5_10;
+    double BSIM4v5_11;
+    double BSIM4v5_12;
+    double BSIM4v5_13;
+    double BSIM4v5_14;
+    double BSIM4v5_15;
+    double BSIM4v5_16;
+    double BSIM4v5_17;
+    double BSIM4v5_18;
+    double BSIM4v5_19;
+    double BSIM4v5_20;
+    double BSIM4v5_21;
+    double BSIM4v5_22;
+    double BSIM4v5_23;
+    double BSIM4v5_24;
+    double BSIM4v5_25;
+    double BSIM4v5_26;
+    double BSIM4v5_27;
+    double BSIM4v5_28;
+    double BSIM4v5_29;
+    double BSIM4v5_30;
+    double BSIM4v5_31;
+    double BSIM4v5_32;
+    double BSIM4v5_33;
+    double BSIM4v5_38;
+    double BSIM4v5_39;
+    double BSIM4v5_40;
+    double BSIM4v5_41;
+    double BSIM4v5_42;
+    double BSIM4v5_43;
+    double BSIM4v5_96;
+    double BSIM4v5_97;
+    double BSIM4v5_98;
+    double BSIM4v5_99;
+    double BSIM4v5_100;
+    double BSIM4v5_101;
+    double BSIM4v5_102;
+    double BSIM4v5_103;
+};
+#endif
+
 typedef struct sBSIM4v5instance
 {
     struct GENinstance gen;
@@ -31,11 +157,11 @@ typedef struct sBSIM4v5instance
     const int BSIM4v5bNode;
 
     /* fork-lite: field order. The const terminal nodes above must stay right
-       after gen (CKTbindNode writes them by position). The 227 fields below
+       after gen (CKTbindNode writes them by position). The fields below
        are the ones a transient Newton iteration touches (sky130 BSIM4.5 flags:
        rbodyMod=1, rgateMod=0, trnqsMod=0; measured with valgrind lackey on
-       every memory access of a run), kept contiguous so that one instance
-       costs ~29 cache lines instead of 43 of 72 with them scattered. */
+       every memory access of a run), kept contiguous; the staged stamp
+       values, also written every iteration, are in struct BSIM4v5StampVals. */
     int BSIM4v5dNodePrime;
     int BSIM4v5gNodeMid;
     int BSIM4v5bNodePrime;
@@ -201,70 +327,6 @@ typedef struct sBSIM4v5instance
     double *BSIM4v5SPspPtrRed;
     double *BSIM4v5SsPtrRed;
     double *BSIM4v5SspPtrRed;
-#ifdef USE_OMP
-    double BSIM4v5rhsdPrime;
-    double BSIM4v5rhsgPrime;
-    double BSIM4v5rhsbPrime;
-    double BSIM4v5rhssPrime;
-    double BSIM4v5rhsdb;
-    double BSIM4v5rhssb;
-    double BSIM4v5_34;
-    double BSIM4v5_35;
-    double BSIM4v5_36;
-    double BSIM4v5_37;
-    double BSIM4v5_44;
-    double BSIM4v5_45;
-    double BSIM4v5_46;
-    double BSIM4v5_47;
-    double BSIM4v5_48;
-    double BSIM4v5_49;
-    double BSIM4v5_50;
-    double BSIM4v5_51;
-    double BSIM4v5_52;
-    double BSIM4v5_53;
-    double BSIM4v5_54;
-    double BSIM4v5_55;
-    double BSIM4v5_56;
-    double BSIM4v5_57;
-    double BSIM4v5_58;
-    double BSIM4v5_59;
-    double BSIM4v5_60;
-    double BSIM4v5_61;
-    double BSIM4v5_62;
-    double BSIM4v5_63;
-    double BSIM4v5_64;
-    double BSIM4v5_65;
-    double BSIM4v5_66;
-    double BSIM4v5_67;
-    double BSIM4v5_68;
-    double BSIM4v5_69;
-    double BSIM4v5_70;
-    double BSIM4v5_71;
-    double BSIM4v5_72;
-    double BSIM4v5_73;
-    double BSIM4v5_74;
-    double BSIM4v5_75;
-    double BSIM4v5_76;
-    double BSIM4v5_77;
-    double BSIM4v5_78;
-    double BSIM4v5_79;
-    double BSIM4v5_80;
-    double BSIM4v5_81;
-    double BSIM4v5_82;
-    double BSIM4v5_83;
-    double BSIM4v5_84;
-    double BSIM4v5_85;
-    double BSIM4v5_86;
-    double BSIM4v5_87;
-    double BSIM4v5_88;
-    double BSIM4v5_89;
-    double BSIM4v5_90;
-    double BSIM4v5_91;
-    double BSIM4v5_92;
-    double BSIM4v5_93;
-    double BSIM4v5_94;
-    double BSIM4v5_95;
-#endif
 
     /* cold: setup, parameters, noise, AC, sensitivities, unused matrix pointers */
     int BSIM4v5gNodePrime;
@@ -484,58 +546,7 @@ typedef struct sBSIM4v5instance
     double *BSIM4v5SdpPtrRed;
     double *BSIM4v5SgpPtrRed;
 #ifdef USE_OMP
-    double BSIM4v5rhsgExt;
-    double BSIM4v5grhsMid;
-    double BSIM4v5rhsd;
-    double BSIM4v5rhss;
-    double BSIM4v5rhsq;
-    double BSIM4v5_1;
-    double BSIM4v5_2;
-    double BSIM4v5_3;
-    double BSIM4v5_4;
-    double BSIM4v5_5;
-    double BSIM4v5_6;
-    double BSIM4v5_7;
-    double BSIM4v5_8;
-    double BSIM4v5_9;
-    double BSIM4v5_10;
-    double BSIM4v5_11;
-    double BSIM4v5_12;
-    double BSIM4v5_13;
-    double BSIM4v5_14;
-    double BSIM4v5_15;
-    double BSIM4v5_16;
-    double BSIM4v5_17;
-    double BSIM4v5_18;
-    double BSIM4v5_19;
-    double BSIM4v5_20;
-    double BSIM4v5_21;
-    double BSIM4v5_22;
-    double BSIM4v5_23;
-    double BSIM4v5_24;
-    double BSIM4v5_25;
-    double BSIM4v5_26;
-    double BSIM4v5_27;
-    double BSIM4v5_28;
-    double BSIM4v5_29;
-    double BSIM4v5_30;
-    double BSIM4v5_31;
-    double BSIM4v5_32;
-    double BSIM4v5_33;
-    double BSIM4v5_38;
-    double BSIM4v5_39;
-    double BSIM4v5_40;
-    double BSIM4v5_41;
-    double BSIM4v5_42;
-    double BSIM4v5_43;
-    double BSIM4v5_96;
-    double BSIM4v5_97;
-    double BSIM4v5_98;
-    double BSIM4v5_99;
-    double BSIM4v5_100;
-    double BSIM4v5_101;
-    double BSIM4v5_102;
-    double BSIM4v5_103;
+    struct BSIM4v5StampVals BSIM4v5sv;   /* staged stamp values, serial path */
 #endif
 
 #define BSIM4v5vbd BSIM4v5states+ 0
