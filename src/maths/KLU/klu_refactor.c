@@ -15,21 +15,29 @@
 #ifndef COMPLEX
 /* fork-lite: parallel refactorisation of the largest BTF block.
 
-   klu_refactor on a circuit matrix is memory-latency bound (a large
-   post-layout netlist: 2.6 Mflop in 13 ms). Column k of the block depends only on the
-   columns j with U(j,k) != 0, so the columns are grouped into levels of the
-   elimination DAG and each level is processed on the thread pool, each thread
-   with its own workspace X. The operations done for a column, and their order,
-   are exactly those of the serial loop, so the factors are bit identical.
-   Used when the block has at least KLU_PAR_MINCOLS columns and the
-   critical-path bound of the DAG is below KLU_PAR_MAXCP percent; levels
-   with fewer than KLU_PAR_MINLEVEL columns run on the master, and at most
-   KLU_PAR_MAXTHREADS pool threads take part, because the work is latency
-   bound and SMT siblings slow it down. */
+   klu_refactor on a circuit matrix is memory-latency bound. Column k of the
+   block depends only on the columns j < k with U(j,k) != 0. Cutting the
+   dependency DAG at a level leaves a bottom part made of many independent
+   components (subtrees of leaves and their first ancestors) and a top part,
+   the long chain of heavy columns near the end of the block. The components
+   are taken in the order of their first column and cut into consecutive
+   slices of similar work; the pool threads take the slices in order and run
+   the columns of a slice in ascending order, and the master then runs the
+   top columns in ascending order. A slice walks the factors forward in
+   memory and keeps each column next to the columns it reads, which a
+   level-by-level schedule loses (it was 50% slower than the serial loop
+   on one thread). The operations done
+   for a column, and their order, are exactly those of the serial loop, so the
+   factors are bit identical. The cut is chosen at build time by minimising
+   (top work + makespan of the slices on T threads) / total work, counting the entries touched;
+   the block runs in parallel when it has at least KLU_PAR_MINCOLS columns and
+   that estimate is below KLU_PAR_MAXEST percent. At most KLU_PAR_MAXTHREADS
+   pool threads take part, because the work is latency bound and SMT siblings
+   slow it down. */
 
 #define KLU_PAR_MINCOLS    4000
-#define KLU_PAR_MAXCP      60
-#define KLU_PAR_MINLEVEL   16
+#define KLU_PAR_MAXEST     75
+#define KLU_PAR_BINS       16         /* slices per thread */
 #define KLU_PAR_MAXTHREADS 4
 
 extern int klu_rf_factor_gen;
@@ -37,10 +45,12 @@ extern int klu_rf_factor_gen;
 static struct {
     int valid, gen, T, enabled;
     void *numeric;
-    Int block, k1, nk, nlev, offtotal, parmin;
-    Int *order, *lstart, *offrel;
+    Int block, k1, nk, offtotal, cut, nbins ;
+    Int *order ;              /* bottom columns bin by bin, then the top columns */
+    Int *bstart ;             /* nbins + 1: start of each slice in order; bstart [nbins] = first top column */
+    Int *offrel ;
     Entry *X;                 /* T x nk */
-    double cpbound;
+    double est;
 } ps;
 
 struct rf_ctx {
@@ -53,68 +63,178 @@ struct rf_ctx {
 
 static void ps_free(void)
 {
-    free(ps.order); free(ps.lstart); free(ps.offrel); free(ps.X);
-    ps.order = NULL; ps.lstart = NULL; ps.offrel = NULL; ps.X = NULL;
+    free(ps.order); free(ps.bstart); free(ps.offrel); free(ps.X);
+    ps.order = NULL; ps.bstart = NULL; ps.offrel = NULL; ps.X = NULL;
     ps.valid = 0;
 }
 
-/* levels, column order, off-diagonal offsets and workspaces for one block */
+/* components of the columns with lev <= cut, taken in the order of their
+   first column and cut into consecutive slices of about 1/nbins of the
+   bottom work (a component is never split), so that a slice walks the
+   factors forward in memory. cbin [root] = slice when cbin != NULL and
+   *nslices = number of slices (at most 2 nbins + 1). The slices are handed
+   out in order to the first free of T threads; returns the estimated time
+   of that schedule plus the top columns, as a fraction of the serial work. */
+static double
+ps_cut(Int cut, Int nk, const Int *lev, const double *wk, double wtot,
+       Unit *LU, Int *Uip, Int *Ulen, Int *uf, double *cw,
+       int T, int nbins, Int *cbin, int *nslices)
+{
+    Int k, up, ulen, *Ui ;
+    Entry *Ux ;
+    double wb = 0, mk = 0, cur = 0, target, load [64] ;
+    int ns = 0, t, m ;
+
+    for (k = 0 ; k < nk ; k++) { uf [k] = k ; cw [k] = 0 ; }
+    for (k = 0 ; k < nk ; k++)
+    {
+        if (lev [k] > cut) continue ;
+        GET_POINTER (LU, Uip, Ulen, Ui, Ux, k, ulen) ;
+        for (up = 0 ; up < ulen ; up++)
+        {
+            Int a = Ui [up], r = k ;
+            while (uf [a] != a) { uf [a] = uf [uf [a]] ; a = uf [a] ; }
+            while (uf [r] != r) { uf [r] = uf [uf [r]] ; r = uf [r] ; }
+            if (a != r) uf [a] = r ;
+        }
+    }
+    for (k = 0 ; k < nk ; k++)
+    {
+        Int r = k ;
+        if (lev [k] > cut) continue ;
+        while (uf [r] != r) r = uf [r] ;
+        uf [k] = r ;
+        cw [r] += wk [k] ;
+        wb += wk [k] ;
+    }
+    target = wb / nbins ;
+    for (t = 0 ; t < T ; t++) load [t] = 0 ;
+    for (k = 0 ; k < nk ; k++)
+    {
+        Int r ;
+        double w ;
+        if (lev [k] > cut) continue ;
+        r = uf [k] ;
+        if (cw [r] < 0) continue ;          /* component already placed */
+        w = cw [r] ;
+        if (cur > 0 && cur + w > target)
+        {
+            for (m = 0, t = 1 ; t < T ; t++) if (load [t] < load [m]) m = t ;
+            load [m] += cur ;
+            ns++ ;
+            cur = 0 ;
+        }
+        cur += w ;
+        cw [r] = -1.0 ;
+        if (cbin) cbin [r] = ns ;
+    }
+    if (cur > 0)
+    {
+        for (m = 0, t = 1 ; t < T ; t++) if (load [t] < load [m]) m = t ;
+        load [m] += cur ;
+        ns++ ;
+    }
+    for (t = 0 ; t < T ; t++) if (load [t] > mk) mk = load [t] ;
+    if (nslices) *nslices = ns ;
+    return wtot > 0 ? ((wtot - wb) + mk) / wtot : 1.0 ;
+}
+
+/* cut, bins, column order, off-diagonal offsets and workspaces for one block */
 static int
 ps_build(KLU_numeric *Numeric, Int block, Int k1, Int nk, Int *Ap, Int *Ai, Int *Q, Int *Pinv,
          Int nzoff, Int poff0, int T)
 {
+    static const Int cuts [] = { 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 24, 32, 48, 64, 128, 256, 512 } ;
     Unit *LU = (Unit *) Numeric->LUbx [block] ;
     Int *Uip = Numeric->Uip + k1, *Ulen = Numeric->Ulen + k1 ;
     Int *Lip = Numeric->Lip + k1, *Llen = Numeric->Llen + k1 ;
-    Int *lev, *cnt, *Ui, *Li, ulen, llen, up, k, p, nlev = 0, cum, l ;
+    Int *lev = NULL, *uf = NULL, *cbin = NULL, *Ui, *Li, ulen, llen, up, k, p, nlev = 0, cum, ci, b, nbot ;
     Entry *Ux, *Lx ;
-    double *wl, wtot = 0, cp = 0 ;
+    double *wk = NULL, *cw = NULL, wtot = 0, best = 2.0 ;
+    Int *fill = NULL ;
+    int ns = 0 ;
+    int nbins = T * KLU_PAR_BINS ;
+    Int best_cut = 0 ;
 
     ps_free();
+    ps.valid = 1 ; ps.gen = klu_rf_factor_gen ; ps.numeric = Numeric ; ps.T = T ;
+    ps.block = block ; ps.k1 = k1 ; ps.nk = nk ; ps.enabled = 0 ;
+
     lev = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    uf = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    cbin = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    wk = (double *) malloc (sizeof (double) * (size_t) nk) ;
+    cw = (double *) malloc (sizeof (double) * (size_t) nk) ;
+    fill = (Int *) malloc (sizeof (Int) * ((size_t) 2 * (size_t) nbins + 2)) ;
+    if (!lev || !uf || !cbin || !wk || !cw || !fill)
+        goto done ;
+
+    /* level of each column in the DAG, and the entries its update touches */
     for (k = 0 ; k < nk ; k++)
     {
         Int m = 0 ;
-        GET_POINTER (LU, Uip, Ulen, Ui, Ux, k, ulen) ;
-        for (up = 0 ; up < ulen ; up++)
-            if (lev [Ui [up]] > m) m = lev [Ui [up]] ;
-        lev [k] = m + 1 ;
-        if (lev [k] > nlev) nlev = lev [k] ;
-    }
-    cnt = (Int *) calloc ((size_t) nlev + 2, sizeof (Int)) ;
-    wl = (double *) calloc ((size_t) nlev + 2, sizeof (double)) ;
-    for (k = 0 ; k < nk ; k++)
-    {
         double w ;
         GET_POINTER (LU, Uip, Ulen, Ui, Ux, k, ulen) ;
         w = (double) ulen ;
         for (up = 0 ; up < ulen ; up++)
         {
+            if (lev [Ui [up]] > m) m = lev [Ui [up]] ;
             GET_POINTER (LU, Lip, Llen, Li, Lx, Ui [up], llen) ;
             w += (double) llen ;
         }
+        lev [k] = m + 1 ;
+        if (lev [k] > nlev) nlev = lev [k] ;
         GET_POINTER (LU, Lip, Llen, Li, Lx, k, llen) ;
-        w += (double) llen + (double)(Ap [Q [k + k1] + 1] - Ap [Q [k + k1]]) ;
-        cnt [lev [k]]++ ;
-        wl [lev [k]] += w ;
-        wtot += w ;
+        wk [k] = w + (double) llen + (double)(Ap [Q [k + k1] + 1] - Ap [Q [k + k1]]) ;
+        wtot += wk [k] ;
     }
-    for (l = 1 ; l <= nlev ; l++)
-        if (cnt [l]) cp += wl [l] / cnt [l] ;
-    ps.cpbound = wtot > 0 ? cp / wtot : 1.0 ;
 
-    /* counting sort by level, stable in k: deterministic order */
-    ps.lstart = (Int *) malloc (sizeof (Int) * ((size_t) nlev + 2)) ;
-    ps.lstart [1] = 0 ;
-    for (l = 1 ; l <= nlev ; l++)
-        ps.lstart [l + 1] = ps.lstart [l] + cnt [l] ;
+    for (ci = 0 ; ci < (Int) (sizeof cuts / sizeof cuts [0]) && cuts [ci] < nlev ; ci++)
+    {
+        double e = ps_cut (cuts [ci], nk, lev, wk, wtot, LU, Uip, Ulen, uf, cw, T, T * KLU_PAR_BINS, NULL, NULL) ;
+        if (e < best) { best = e ; best_cut = cuts [ci] ; }
+    }
+    ps.est = best ;
+    ps.cut = best_cut ;
+    if (best_cut == 0 || 100.0 * best >= KLU_PAR_MAXEST)
+        goto done ;
+
+    /* final slices, taken in order by the first free thread */
+    ps_cut (best_cut, nk, lev, wk, wtot, LU, Uip, Ulen, uf, cw, T, nbins, cbin, &ns) ;
+    ps.bstart = (Int *) calloc ((size_t) ns + 2, sizeof (Int)) ;
     ps.order = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
-    for (l = 1 ; l <= nlev ; l++) cnt [l] = ps.lstart [l] ;
+    ps.offrel = (Int *) malloc (sizeof (Int) * ((size_t) nk + 1)) ;
+    ps.X = (Entry *) calloc ((size_t) T * (size_t) nk, sizeof (Entry)) ;
+    if (!ps.bstart || !ps.order || !ps.offrel || !ps.X)
+    {
+        ps_free () ;
+        ps.valid = 1 ;
+        goto done ;
+    }
+    nbot = 0 ;
     for (k = 0 ; k < nk ; k++)
-        ps.order [cnt [lev [k]]++] = k ;
+        if (lev [k] <= best_cut)
+        {
+            ps.bstart [cbin [uf [k]] + 1]++ ;
+            nbot++ ;
+        }
+    for (b = 0 ; b < ns ; b++)
+        ps.bstart [b + 1] += ps.bstart [b] ;
+    /* ascending k inside a slice */
+    for (b = 0 ; b < ns ; b++) fill [b] = ps.bstart [b] ;
+    for (k = 0 ; k < nk ; k++)
+        if (lev [k] <= best_cut)
+        {
+            b = cbin [uf [k]] ;
+            ps.order [fill [b]++] = k ;
+        }
+    cum = nbot ;
+    for (k = 0 ; k < nk ; k++)
+        if (lev [k] > best_cut)
+            ps.order [cum++] = k ;
+    ps.nbins = ns ;
 
     /* off-diagonal entries of each column, counted as the serial loop does */
-    ps.offrel = (Int *) malloc (sizeof (Int) * ((size_t) nk + 1)) ;
     cum = 0 ;
     for (k = 0 ; k < nk ; k++)
     {
@@ -126,13 +246,10 @@ ps_build(KLU_numeric *Numeric, Int block, Int k1, Int nk, Int *Ap, Int *Ai, Int 
     }
     ps.offrel [nk] = cum ;
     ps.offtotal = cum ;
+    ps.enabled = 1 ;
 
-    ps.X = (Entry *) calloc ((size_t) T * (size_t) nk, sizeof (Entry)) ;
-    ps.valid = 1 ; ps.gen = klu_rf_factor_gen ; ps.numeric = Numeric ; ps.T = T ;
-    ps.block = block ; ps.k1 = k1 ; ps.nk = nk ; ps.nlev = nlev ;
-    ps.parmin = KLU_PAR_MINLEVEL ;
-    ps.enabled = 100.0 * ps.cpbound < KLU_PAR_MAXCP ;
-    free (lev) ; free (cnt) ; free (wl) ;
+done:
+    free (lev) ; free (uf) ; free (cbin) ; free (wk) ; free (cw) ; free (fill) ;
     return ps.enabled ;
 }
 
@@ -207,15 +324,21 @@ rf_col(Int k, const struct rf_ctx *c, Entry *X)
     return sing ;
 }
 
-struct rf_job { const struct rf_ctx *c ; Int base ; Int sing [64] ; } ;
+struct rf_job { const struct rf_ctx *c ; Int sing [64] ; } ;
 
+/* one bin: its columns in ascending order, with the workspace of the thread */
 static int
-rf_item(int i, void *arg)
+rf_item(int b, void *arg)
 {
     struct rf_job *j = (struct rf_job *) arg ;
     int t = ngpool_tid () ;
-    Int r = rf_col (ps.order [j->base + i], j->c, ps.X + (size_t) t * (size_t) ps.nk) ;
-    if (r >= 0 && (j->sing [t] < 0 || r < j->sing [t])) j->sing [t] = r ;
+    Entry *X = ps.X + (size_t) t * (size_t) ps.nk ;
+    Int i, end = ps.bstart [b + 1] ;
+    for (i = ps.bstart [b] ; i < end ; i++)
+    {
+        Int r = rf_col (ps.order [i], j->c, X) ;
+        if (r >= 0 && (j->sing [t] < 0 || r < j->sing [t])) j->sing [t] = r ;
+    }
     return 0 ;
 }
 
@@ -224,32 +347,23 @@ rf_item(int i, void *arg)
 static int
 ps_run(const struct rf_ctx *c, KLU_common *Common, int T)
 {
-    Int l, first_sing = -1 ;
+    Int first_sing = -1, i ;
+    int t ;
     struct rf_job job ;
     job.c = c ;
-    for (l = 1 ; l <= ps.nlev ; l++)
+    for (t = 0 ; t < T ; t++) job.sing [t] = -1 ;
+    ngpool_run_n ((int) ps.nbins, rf_item, &job, 1, T) ;
+    for (t = 0 ; t < T ; t++)
+        if (job.sing [t] >= 0 && (first_sing < 0 || job.sing [t] < first_sing)) first_sing = job.sing [t] ;
+    /* top columns on the master, ascending; with halt_if_singular stop where
+       the serial loop would have stopped (the smallest singular column) */
+    for (i = ps.bstart [ps.nbins] ; i < ps.nk ; i++)
     {
-        Int n_l = ps.lstart [l + 1] - ps.lstart [l], i, t ;
-        if (n_l < ps.parmin || T < 2)
-        {
-            for (i = 0 ; i < n_l ; i++)
-            {
-                Int r = rf_col (ps.order [ps.lstart [l] + i], c, ps.X) ;
-                if (r >= 0 && (first_sing < 0 || r < first_sing)) first_sing = r ;
-            }
-        }
-        else
-        {
-            int chunk = (int) (n_l / (8 * T)) ;
-            if (chunk < 1) chunk = 1 ;
-            job.base = ps.lstart [l] ;
-            for (t = 0 ; t < T ; t++) job.sing [t] = -1 ;
-            ngpool_run_n ((int) n_l, rf_item, &job, chunk, T) ;
-            for (t = 0 ; t < T ; t++)
-                if (job.sing [t] >= 0 && (first_sing < 0 || job.sing [t] < first_sing)) first_sing = job.sing [t] ;
-        }
-        if (first_sing >= 0 && Common->halt_if_singular)
+        Int k = ps.order [i], r ;
+        if (first_sing >= 0 && Common->halt_if_singular && k > first_sing)
             break ;
+        r = rf_col (k, c, ps.X) ;
+        if (r >= 0 && (first_sing < 0 || r < first_sing)) first_sing = r ;
     }
     if (first_sing >= 0)
     {
