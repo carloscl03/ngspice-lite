@@ -2117,6 +2117,7 @@ do { if((here->ptr = SMPmakeElt(matrix, here->first, here->second)) == NULL){\
     model->BSIM4v5InstCount = InstCount;
     model->BSIM4v5InstanceArray = InstArray;
     { extern void BSIM4v5StampTablesInvalidate(void); BSIM4v5StampTablesInvalidate(); }
+    { extern void BSIM4v5TruncInvalidate(void); BSIM4v5TruncInvalidate(); }
     idx = 0;
     for (; model != NULL; model = BSIM4v5nextModel(model))
     {
