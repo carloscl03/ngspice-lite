@@ -19,6 +19,8 @@ RESbindCSC (GENmodel *inModel, CKTcircuit *ckt)
     BindStruct = ckt->CKTmatrix->SMPkluMatrix->KLUmatrixBindStructCOO ;
     nz = (size_t)ckt->CKTmatrix->SMPkluMatrix->KLUmatrixLinkedListNZ ;
 
+    RESLoadTablesInvalidate() ;
+
     /* loop through all the RES models */
     for ( ; model != NULL ; model = RESnextModel(model))
     {
@@ -43,6 +45,8 @@ RESbindCSCComplex (GENmodel *inModel, CKTcircuit *ckt)
 
     NG_IGNORE (ckt) ;
 
+    RESLoadTablesInvalidate() ;
+
     /* loop through all the RES models */
     for ( ; model != NULL ; model = RESnextModel(model))
     {
@@ -66,6 +70,8 @@ RESbindCSCComplexToReal (GENmodel *inModel, CKTcircuit *ckt)
     RESinstance *here ;
 
     NG_IGNORE (ckt) ;
+
+    RESLoadTablesInvalidate() ;
 
     /* loop through all the RES models */
     for ( ; model != NULL ; model = RESnextModel(model))

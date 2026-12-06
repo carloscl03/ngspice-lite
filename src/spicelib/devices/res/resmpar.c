@@ -15,6 +15,7 @@ Modified: 2000 AlansFixes
 int
 RESmParam(int param, IFvalue *value, GENmodel *inModel)
 {
+    RESLoadTablesInvalidate();
     RESmodel *model = (RESmodel *)inModel;
 
     switch(param) {

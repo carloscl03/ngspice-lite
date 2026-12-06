@@ -22,6 +22,8 @@ REStemp(GENmodel *inModel, CKTcircuit *ckt)
     RESmodel *model =  (RESmodel *)inModel;
     RESinstance *here;
 
+    RESLoadTablesInvalidate();
+
 
     /*  loop through all the resistor models */
     for( ; model != NULL; model = RESnextModel(model)) {
