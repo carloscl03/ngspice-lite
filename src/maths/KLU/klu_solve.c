@@ -11,6 +11,11 @@
 
 #include "klu_internal.h"
 
+#ifndef COMPLEX
+/* fork-lite: parallel L and U solves of the largest block (klu_refactor.c) */
+extern int klu_ps_solve (KLU_numeric *Numeric, Int block, Int k1, Int nk, Entry *X) ;
+#endif
+
 Int KLU_solve
 (
     /* inputs, not modified */
@@ -252,6 +257,9 @@ Int KLU_solve
                 }
             }
             else
+#ifndef COMPLEX
+            if (nr != 1 || !klu_ps_solve (Numeric, block, k1, nk, X + k1))
+#endif
             {
                 KLU_lsolve (nk, Lip + k1, Llen + k1, LUbx [block], nr,
                         X + nr*k1) ;

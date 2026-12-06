@@ -10,6 +10,7 @@
 
 #include "klu_internal.h"
 #include <stdlib.h>
+#include <string.h>
 #include "ngspice/ngpool.h"
 
 #ifndef COMPLEX
@@ -376,6 +377,250 @@ ps_run(const struct rf_ctx *c, KLU_common *Common, int T)
         if (Common->halt_if_singular)
             return -1 ;
     }
+    return 1 ;
+}
+
+/* fork-lite: parallel triangular solves of the largest block.
+
+   KLU_lsolve and KLU_usolve push each solved entry into the rows below
+   (L) or above (U) it, so a row receives its updates in ascending (L) or
+   descending (U) column order. Here every row pulls them instead, from a
+   list of (column, position in LU) in that same order: s = X [i];
+   s -= L(i,k) * X [k] ... X [i] = s, and for U the same followed by
+   X [i] = s / Udiag [i]. The operations on each row, and their order, are
+   those of the serial loops, so the solution is bit identical whatever the
+   schedule. The schedule is the one of the refactorisation (ps): the bottom
+   slices are independent for L when every bottom row only depends on
+   columns of its own slice, and for U when it only depends on its own
+   slice or on top columns, while top rows of U only depend on top columns;
+   this is checked when the lists are built (per factorisation), and the
+   serial solve is used otherwise. L: slices in parallel, then the top rows
+   ascending on the master. U: the top rows descending on the master, then
+   the slices in parallel. The lists hold the positions of the entries, so
+   they stay valid across refactorisations. */
+
+static struct {
+    int valid, ok, gen ;
+    void *numeric ;
+    Int block, nk ;
+    Int *lp, *lk, *lo ;       /* L rows: lp [nk+1], (column, offset) ascending column */
+    Int *up, *uk, *uo ;       /* U rows: up [nk+1], (column, offset) descending column */
+    unsigned char *top ;      /* nk: column (row) is in the top part */
+    int upush ;               /* U can be pushed column by column (see sv_build) */
+} sv ;
+
+static void sv_free (void)
+{
+    free (sv.lp) ; free (sv.lk) ; free (sv.lo) ; free (sv.up) ; free (sv.uk) ; free (sv.uo) ; free (sv.top) ;
+    memset (&sv, 0, sizeof sv) ;
+}
+
+static int
+sv_build (KLU_numeric *Numeric, Int block, Int k1, Int nk)
+{
+    Unit *LU = (Unit *) Numeric->LUbx [block] ;
+    Int *Lip = Numeric->Lip + k1, *Llen = Numeric->Llen + k1 ;
+    Int *Uip = Numeric->Uip + k1, *Ulen = Numeric->Ulen + k1 ;
+    Entry *base = (Entry *) LU, *Xx ;
+    Int *Xi, *slice = NULL, *pos = NULL, *mb = NULL, *mt = NULL, k, p, len, b, i, bad = 0, mixed = 0 ;
+    size_t nl = 0, nu = 0 ;
+
+    sv_free () ;
+    sv.valid = 1 ; sv.gen = klu_rf_factor_gen ; sv.numeric = Numeric ; sv.block = block ; sv.nk = nk ;
+    if (!ps.enabled || ps.numeric != (void *) Numeric || ps.block != block || ps.nk != nk)
+        return 0 ;
+
+    slice = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    pos = (Int *) malloc (sizeof (Int) * ((size_t) nk + 1)) ;
+    sv.lp = (Int *) calloc ((size_t) nk + 1, sizeof (Int)) ;
+    sv.up = (Int *) calloc ((size_t) nk + 1, sizeof (Int)) ;
+    sv.top = (unsigned char *) malloc ((size_t) nk) ;
+    mb = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    mt = (Int *) malloc (sizeof (Int) * (size_t) nk) ;
+    if (!slice || !pos || !sv.lp || !sv.up || !sv.top || !mb || !mt)
+        goto fail ;
+    for (k = 0 ; k < nk ; k++) slice [k] = -1 ;
+    for (b = 0 ; b < ps.nbins ; b++)
+        for (i = ps.bstart [b] ; i < ps.bstart [b + 1] ; i++)
+            slice [ps.order [i]] = b ;
+    for (k = 0 ; k < nk ; k++) { sv.top [k] = slice [k] < 0 ; mb [k] = -1 ; mt [k] = nk ; }
+
+    /* row counts */
+    for (k = 0 ; k < nk ; k++)
+    {
+        GET_POINTER (LU, Lip, Llen, Xi, Xx, k, len) ;
+        for (p = 0 ; p < len ; p++) sv.lp [Xi [p] + 1]++ ;
+        nl += (size_t) len ;
+        GET_POINTER (LU, Uip, Ulen, Xi, Xx, k, len) ;
+        for (p = 0 ; p < len ; p++) sv.up [Xi [p] + 1]++ ;
+        nu += (size_t) len ;
+        if ((size_t) (Xx + len - base) > (size_t) 0x7fffffff) goto fail ;
+    }
+    for (k = 0 ; k < nk ; k++) { sv.lp [k + 1] += sv.lp [k] ; sv.up [k + 1] += sv.up [k] ; }
+    sv.lk = (Int *) malloc (sizeof (Int) * (nl ? nl : 1)) ;
+    sv.lo = (Int *) malloc (sizeof (Int) * (nl ? nl : 1)) ;
+    sv.uk = (Int *) malloc (sizeof (Int) * (nu ? nu : 1)) ;
+    sv.uo = (Int *) malloc (sizeof (Int) * (nu ? nu : 1)) ;
+    if (!sv.lk || !sv.lo || !sv.uk || !sv.uo)
+        goto fail ;
+
+    /* L rows, columns ascending; check that a bottom row only depends on its slice */
+    for (k = 0 ; k <= nk ; k++) pos [k] = sv.lp [k] ;
+    for (k = 0 ; k < nk ; k++)
+    {
+        GET_POINTER (LU, Lip, Llen, Xi, Xx, k, len) ;
+        for (p = 0 ; p < len ; p++)
+        {
+            i = Xi [p] ;
+            if (slice [i] >= 0 && slice [k] != slice [i]) bad++ ;
+            sv.lk [pos [i]] = k ;
+            sv.lo [pos [i]++] = (Int) (Xx + p - base) ;
+        }
+    }
+    /* U rows, columns descending; a bottom row may depend on its slice or on
+       the top, a top row only on the top */
+    for (k = 0 ; k <= nk ; k++) pos [k] = sv.up [k] ;
+    for (k = nk - 1 ; k >= 0 ; k--)
+    {
+        GET_POINTER (LU, Uip, Ulen, Xi, Xx, k, len) ;
+        for (p = 0 ; p < len ; p++)
+        {
+            i = Xi [p] ;
+            if (slice [k] >= 0 && slice [k] != slice [i]) bad++ ;
+            if (slice [k] >= 0) { if (k > mb [i]) mb [i] = k ; } else if (k < mt [i]) mt [i] = k ;
+            sv.uk [pos [i]] = k ;
+            sv.uo [pos [i]++] = (Int) (Xx + p - base) ;
+        }
+    }
+    for (i = 0 ; i < nk ; i++)
+        if (!sv.top [i] && mb [i] > mt [i]) mixed++ ;
+    sv.upush = (mixed == 0) ;
+    free (slice) ; free (pos) ; free (mb) ; free (mt) ;
+    sv.ok = (bad == 0) ;
+    return sv.ok ;
+
+fail:
+    free (slice) ; free (pos) ; free (mb) ; free (mt) ;
+    sv_free () ;
+    sv.valid = 1 ; sv.gen = klu_rf_factor_gen ; sv.numeric = Numeric ; sv.block = block ; sv.nk = nk ;
+    return 0 ;
+}
+
+struct sv_job { Entry *X ; const Entry *V ; Unit *LU ; Int *Lip, *Llen, *Uip, *Ulen ; } ;
+
+static inline void
+sv_lrow (Int i, Entry *X, const Entry *V)
+{
+    Entry s = X [i] ;
+    Int e, end = sv.lp [i + 1] ;
+    for (e = sv.lp [i] ; e < end ; e++)
+        MULT_SUB (s, V [sv.lo [e]], X [sv.lk [e]]) ;
+    X [i] = s ;
+}
+
+static inline void
+sv_urow (Int i, Entry *X, const Entry *V, const Entry *Udiag)
+{
+    Entry s = X [i] ;
+    Int e, end = sv.up [i + 1] ;
+    for (e = sv.up [i] ; e < end ; e++)
+        MULT_SUB (s, V [sv.uo [e]], X [sv.uk [e]]) ;
+    DIV (X [i], s, Udiag [i]) ;
+}
+
+static const Entry *sv_udiag ;
+
+/* column k of U pushed as in KLU_usolve: X [k] /= Udiag [k], then the
+   rows above it */
+static inline void
+sv_ucol (Int k, const struct sv_job *j)
+{
+    Entry x, *X = j->X, *Ux ;
+    Int *Ui, p, len ;
+    GET_POINTER (j->LU, j->Uip, j->Ulen, Ui, Ux, k, len) ;
+    DIV (x, X [k], sv_udiag [k]) ;
+    X [k] = x ;
+    for (p = 0 ; p < len ; p++)
+        MULT_SUB (X [Ui [p]], Ux [p], x) ;
+}
+
+/* a slice of L, pushed as in KLU_lsolve but without the top rows, which
+   are pulled afterwards */
+static int
+sv_litem (int b, void *arg)
+{
+    struct sv_job *j = (struct sv_job *) arg ;
+    Entry x, *X = j->X, *Lx ;
+    const unsigned char *top = sv.top ;
+    Int idx, end = ps.bstart [b + 1], *Li, p, len, k, i ;
+    for (idx = ps.bstart [b] ; idx < end ; idx++)
+    {
+        k = ps.order [idx] ;
+        x = X [k] ;
+        GET_POINTER (j->LU, j->Lip, j->Llen, Li, Lx, k, len) ;
+        for (p = 0 ; p < len ; p++)
+        {
+            i = Li [p] ;
+            if (!top [i])
+                MULT_SUB (X [i], Lx [p], x) ;
+        }
+    }
+    return 0 ;
+}
+
+static int
+sv_uitem (int b, void *arg)
+{
+    struct sv_job *j = (struct sv_job *) arg ;
+    Int i ;
+    if (sv.upush)
+        for (i = ps.bstart [b + 1] - 1 ; i >= ps.bstart [b] ; i--)
+            sv_ucol (ps.order [i], j) ;
+    else
+        for (i = ps.bstart [b + 1] - 1 ; i >= ps.bstart [b] ; i--)
+            sv_urow (ps.order [i], j->X, j->V, sv_udiag) ;
+    return 0 ;
+}
+
+int klu_ps_solve (KLU_numeric *Numeric, Int block, Int k1, Int nk, Entry *X) ;
+
+/* solve L U x = X for block `block' (X local to the block, one right-hand
+   side); returns 1 when done, 0 when the caller must use the serial solve */
+int
+klu_ps_solve (KLU_numeric *Numeric, Int block, Int k1, Int nk, Entry *X)
+{
+    struct sv_job job ;
+    Int i ;
+    int T = ps.T ;
+
+    if (nk < KLU_PAR_MINCOLS || T < 2 || !ps.valid || !ps.enabled || ps.numeric != (void *) Numeric ||
+        ps.block != block || ps.nk != nk || ps.gen != klu_rf_factor_gen || ngpool_threads () < T)
+        return 0 ;
+    if (!sv.valid || sv.gen != klu_rf_factor_gen || sv.numeric != (void *) Numeric ||
+        sv.block != block || sv.nk != nk)
+        sv_build (Numeric, block, k1, nk) ;
+    if (!sv.ok)
+        return 0 ;
+
+    job.X = X ;
+    job.V = (const Entry *) Numeric->LUbx [block] ;
+    job.LU = (Unit *) Numeric->LUbx [block] ;
+    job.Lip = Numeric->Lip + k1 ; job.Llen = Numeric->Llen + k1 ;
+    job.Uip = Numeric->Uip + k1 ; job.Ulen = Numeric->Ulen + k1 ;
+    sv_udiag = ((const Entry *) Numeric->Udiag) + k1 ;
+
+    /* L: slices, then the top rows ascending */
+    ngpool_run_n ((int) ps.nbins, sv_litem, &job, 1, T) ;
+    for (i = ps.bstart [ps.nbins] ; i < nk ; i++)
+        sv_lrow (ps.order [i], X, job.V) ;
+    /* U: the top columns (or rows) descending, then the slices */
+    if (sv.upush)
+        for (i = nk - 1 ; i >= ps.bstart [ps.nbins] ; i--)
+            sv_ucol (ps.order [i], &job) ;
+    else
+        for (i = nk - 1 ; i >= ps.bstart [ps.nbins] ; i--)
+            sv_urow (ps.order [i], X, job.V, sv_udiag) ;
+    ngpool_run_n ((int) ps.nbins, sv_uitem, &job, 1, T) ;
     return 1 ;
 }
 #endif /* !COMPLEX */
