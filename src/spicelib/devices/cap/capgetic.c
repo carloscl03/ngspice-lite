@@ -14,6 +14,7 @@ int
 CAPgetic(GENmodel *inModel, CKTcircuit *ckt)
 
 {
+    CAPValuesInvalidate();
 
     CAPmodel *model = (CAPmodel*)inModel;
     CAPinstance *here;

@@ -17,31 +17,39 @@ Modified: September 2003 Paolo Nenzi
 
 /* fork-lite: the capacitor loop is a walk over every instance that reads two
    node voltages and the charge history and writes four matrix entries and two
-   RHS entries. With tens of thousands of parasitic capacitors it is one of the
-   serial stretches between the parallel BSIM4 regions (a post-layout netlist,
-   77 k capacitors: 1.7 ms of evaluation and 4.2 ms of stamping per call, the
-   stamping being 460 k scattered adds).
+   RHS entries. On post-layout netlists (156 k capacitors) the pass is bound
+   by memory traffic: each instance struct costs several cache lines for five
+   fields, and the stamping is scattered read-modify-writes.
 
-   Same architecture as the fused BSIM4 load: each pool thread evaluates and
-   stamps its own static range of instances; a matrix entry or RHS node that
-   is touched by more than one range is redirected to a per-thread slot and
-   the slots are reduced afterwards (in parallel, by ranges of slots). Entries
-   touched by one range only are written directly. Only the shared entries can
-   differ from the serial loop, and only in the rounding of the sum order. */
+   The load is split in two parallel passes:
+   1. evaluation by instance ranges, from flat copies of the instance fields
+      (cap_values) into flat arrays of m*geq and m*ceq, with the trapezoidal
+      integration inlined (2.1 -> 0.7 ms per call on 4 threads);
+   2. accumulation by matrix entry and by RHS node: every entry or node a
+      capacitor touches has the list of the instances that add to it, in
+      instance order, and the entries are sorted by address and split into
+      thread ranges of equal work.
+   Each entry and node receives the same sequence of additions as in the
+   serial instance loop, so the result does not depend on the thread count.
+   The lists depend only on the matrix binding (dropped by setup and the
+   CSC bindings). */
 
 static struct {
-    int valid, nthreads, ninst;
-    int *lo;              /* nthreads + 1 range bounds */
-    double **red;         /* 4*ninst: where each matrix entry is added (entry or slot) */
-    int *rhsred;          /* 2*ninst: node index, or -(slot+1) */
-    int nshared, nrshared;
-    double **targets;     /* nshared: matrix entries behind the slots */
-    int *rtargets;        /* nrshared: RHS nodes behind the RHS slots */
-    double *slots;        /* nthreads x nshared */
-    double *rslots;       /* nthreads x nrshared */
+    int valid, ninst;
+    CAPinstance **inst;
+    double *geq, *ceq;     /* ninst: m*geq, m*ceq of the current load */
+    int nent, nnode;
+    double **ent;          /* nent matrix entries, ascending address */
+    int *eoff, *esrc;      /* eoff[nent+1]; esrc: 2*instance + (1 to subtract) */
+    int *node, *noff, *nsrc; /* RHS nodes ascending; nsrc: 2*instance + (1 to subtract) */
+    int T, *elo, *nlo, *ilo; /* thread ranges: entries, nodes, instances */
+    int vvalid;            /* compact copies of the instance fields the evaluation reads */
+    double *cap, *mul, *ic;
+    int *pn, *nn, *qs;
 } cst;
 
 void CAPStampTablesInvalidate(void) { cst.valid = 0; }
+void CAPValuesInvalidate(void) { cst.vvalid = 0; }
 
 static inline double *cap_ptr(CAPinstance *h, int k)
 {
@@ -52,89 +60,149 @@ static inline double *cap_ptr(CAPinstance *h, int k)
     default: return h->CAPnegPosPtr;
     }
 }
-static inline int cap_node(CAPinstance *h, int k) { return k ? h->CAPnegNode : h->CAPposNode; }
 
-/* ownership pass over a set of keys: ins(key) -> owner thread or -1 when shared */
 static void
-cap_tables_build(CAPmodel *model, CKTcircuit *ckt, int T)
+cap_tables_free(void)
+{
+    free(cst.geq); free(cst.ceq); free(cst.ent); free(cst.eoff); free(cst.esrc);
+    free(cst.node); free(cst.noff); free(cst.nsrc); free(cst.elo); free(cst.nlo); free(cst.ilo);
+    free(cst.cap); free(cst.mul); free(cst.ic); free(cst.pn); free(cst.nn); free(cst.qs);
+    memset(&cst, 0, sizeof cst);
+}
+
+/* the evaluation reads five fields of every instance; read from the
+   instances they cost several cache lines each (the pass is bound by
+   memory traffic and barely scales with threads), so they are copied into
+   flat arrays, refreshed after CAPtemp, CAPparam and CAPgetic */
+static void
+cap_values(void)
+{
+    int i, n = cst.ninst;
+    if (!cst.cap) {
+        cst.cap = TMALLOC(double, n); cst.mul = TMALLOC(double, n); cst.ic = TMALLOC(double, n);
+        cst.pn = TMALLOC(int, n); cst.nn = TMALLOC(int, n); cst.qs = TMALLOC(int, n);
+    }
+    for (i = 0; i < n; i++) {
+        CAPinstance *h = cst.inst[i];
+        cst.cap[i] = h->CAPcapac; cst.mul[i] = h->CAPm; cst.ic[i] = h->CAPinitCond;
+        cst.pn[i] = h->CAPposNode; cst.nn[i] = h->CAPnegNode; cst.qs[i] = h->CAPqcap;
+    }
+    cst.vvalid = 1;
+}
+
+/* group (key, source) pairs given in source order by key, keys ascending */
+static int
+cap_group(const int *key, int npairs, int nkeys, const int *src,
+          int **keys_out, int **off_out, int **src_out)
+{
+    int *cnt = TMALLOC(int, nkeys + 1), *pos = TMALLOC(int, nkeys + 1);
+    int k, p, n = 0;
+    for (k = 0; k <= nkeys; k++) cnt[k] = 0;
+    for (p = 0; p < npairs; p++)
+        if (key[p] >= 0) cnt[key[p]]++;
+    for (k = 0; k < nkeys; k++)
+        if (cnt[k]) n++;
+    *keys_out = TMALLOC(int, n ? n : 1);
+    *off_out = TMALLOC(int, n + 1);
+    *src_out = TMALLOC(int, npairs ? npairs : 1);
+    (*off_out)[0] = 0;
+    n = 0;
+    for (k = 0; k < nkeys; k++) {
+        pos[k] = -1;
+        if (!cnt[k]) continue;
+        (*keys_out)[n] = k;
+        pos[k] = (*off_out)[n];
+        (*off_out)[n + 1] = (*off_out)[n] + cnt[k];
+        n++;
+    }
+    for (p = 0; p < npairs; p++)
+        if (key[p] >= 0) (*src_out)[pos[key[p]]++] = src[p];
+    free(cnt); free(pos);
+    return n;
+}
+
+static void
+cap_tables_build(CAPmodel *model, CKTcircuit *ckt)
 {
     CAPinstance **inst = model->CAPinstArray;
-    int n = model->CAPinstCount, i, k, t, rhs_n, ks;
+    int n = model->CAPinstCount, i, k, nid = 0, rhs_n, *key, *src, *ids;
+    double **first;
     ngsmap m;
-    int *rowner, *rslot;
 
-    free(cst.lo); free(cst.red); free(cst.rhsred); free(cst.targets); free(cst.rtargets); free(cst.slots); free(cst.rslots);
-    memset(&cst, 0, sizeof cst);
-    cst.valid = 1; cst.nthreads = T; cst.ninst = n;
-    if (T < 2 || n == 0)
+    cap_tables_free();
+    cst.valid = 1; cst.ninst = n; cst.inst = inst;
+    if (n == 0)
         return;
+    cst.geq = TMALLOC(double, n);
+    cst.ceq = TMALLOC(double, n);
 
-    cst.lo = TMALLOC(int, T + 1);
-    for (t = 0; t <= T; t++)
-        cst.lo[t] = (int)((long) n * t / T);
-    cst.red = TMALLOC(double *, 4 * (size_t) n);
-    cst.rhsred = TMALLOC(int, 2 * (size_t) n);
-
-    /* matrix entries, dense ids (ngsmap.h): owner thread range of each
-       entry (-1 shared, counted as it happens), then slots numbered in
-       first-touch order and every pointer redirected in one pass */
+    /* matrix entries: dense ids (Ax offsets first, so ascending id is
+       ascending address); pairs in instance order, posPos negNeg add,
+       posNeg negPos subtract */
+    key = TMALLOC(int, 4 * (size_t) n);
+    src = TMALLOC(int, 4 * (size_t) n);
     ngsmap_init(&m, ckt, 4 * n);
-    for (t = 0; t < T; t++)
-        for (i = cst.lo[t]; i < cst.lo[t + 1]; i++)
-            for (k = 0; k < 4; k++) {
-                double *p = cap_ptr(inst[i], k);
-                if (p)
-                    cst.nshared += ngsmap_touch(&m, ngsmap_id(&m, p), t);
-            }
-    cst.targets = TMALLOC(double *, cst.nshared ? cst.nshared : 1);
-    cst.slots = TMALLOC(double, (size_t) T * (cst.nshared ? cst.nshared : 1));
-    ks = 0;
-    for (t = 0; t < T; t++)
-        for (i = cst.lo[t]; i < cst.lo[t + 1]; i++)
-            for (k = 0; k < 4; k++) {
-                double *p = cap_ptr(inst[i], k);
-                size_t id;
-                if (!p) { cst.red[4 * i + k] = p; continue; }
-                id = ngsmap_id(&m, p);
-                if (m.owner[id] != -1) { cst.red[4 * i + k] = p; continue; }
-                if (!m.slot[id]) { cst.targets[ks] = p; m.slot[id] = ++ks; }
-                cst.red[4 * i + k] = &cst.slots[(size_t) t * cst.nshared + (size_t)(m.slot[id] - 1)];
-            }
+    for (i = 0; i < n; i++)
+        for (k = 0; k < 4; k++) {
+            double *p = cap_ptr(inst[i], k);
+            int id = p ? (int) ngsmap_id(&m, p) : -1;
+            key[4 * i + k] = id;
+            src[4 * i + k] = 2 * i + (k >= 2);
+            if (id + 1 > nid) nid = id + 1;
+        }
+    first = TMALLOC(double *, nid + 1);
+    for (i = 0; i < n; i++)
+        for (k = 0; k < 4; k++)
+            if (key[4 * i + k] >= 0)
+                first[key[4 * i + k]] = cap_ptr(inst[i], k);
+    cst.nent = cap_group(key, 4 * n, nid, src, &ids, &cst.eoff, &cst.esrc);
+    cst.ent = TMALLOC(double *, cst.nent ? cst.nent : 1);
+    for (k = 0; k < cst.nent; k++)
+        cst.ent[k] = first[ids[k]];
+    free(ids); free(first);
     ngsmap_free(&m);
 
-    /* RHS nodes: same thing with plain arrays indexed by node */
+    /* RHS: rhs[pos] -= ceq, rhs[neg] += ceq (ground row included, as in the
+       instance loop) */
     rhs_n = SMPmatSize(ckt->CKTmatrix) + 1;
-    rowner = TMALLOC(int, rhs_n);
-    rslot = TMALLOC(int, rhs_n);
-    for (i = 0; i < rhs_n; i++) { rowner[i] = 0; rslot[i] = 0; }
-    for (t = 0; t < T; t++)
-        for (i = cst.lo[t]; i < cst.lo[t + 1]; i++)
-            for (k = 0; k < 2; k++) {
-                int nd = cap_node(inst[i], k);
-                if (nd <= 0 || nd >= rhs_n) continue;          /* ground: never stamped */
-                if (rowner[nd] == 0) rowner[nd] = t + 1;
-                else if (rowner[nd] != t + 1) rowner[nd] = -1;
-            }
-    {
-        int cap = 16;
-        cst.rtargets = TMALLOC(int, cap);
-        for (i = 0; i < n; i++)
-            for (k = 0; k < 2; k++) {
-                int nd = cap_node(inst[i], k);
-                if (nd <= 0 || nd >= rhs_n || rowner[nd] != -1) {
-                    cst.rhsred[2 * i + k] = nd;
-                    continue;
-                }
-                if (rslot[nd] == 0) {
-                    if (cst.nrshared == cap) { cap *= 2; cst.rtargets = TREALLOC(int, cst.rtargets, cap); }
-                    cst.rtargets[cst.nrshared] = nd;
-                    rslot[nd] = ++cst.nrshared;
-                }
-                cst.rhsred[2 * i + k] = -rslot[nd];
-            }
+    for (i = 0; i < n; i++) {
+        int np = inst[i]->CAPposNode, nn = inst[i]->CAPnegNode;
+        key[2 * i] = (np >= 0 && np < rhs_n) ? np : -1;
+        src[2 * i] = 2 * i + 1;
+        key[2 * i + 1] = (nn >= 0 && nn < rhs_n) ? nn : -1;
+        src[2 * i + 1] = 2 * i;
     }
-    cst.rslots = TMALLOC(double, (size_t) T * (cst.nrshared ? cst.nrshared : 1));
-    free(rowner); free(rslot);
+    cst.nnode = cap_group(key, 2 * n, rhs_n, src, &cst.node, &cst.noff, &cst.nsrc);
+    free(key); free(src);
+}
+
+/* split [0, n) with prefix work w (w[n] = total; NULL: unit work) into T ranges */
+static void
+cap_split(int *lo, int n, const int *w, int T)
+{
+    int t, e = 0;
+    long total = w ? w[n] : n;
+    lo[0] = 0;
+    for (t = 1; t < T; t++) {
+        long target = total * t / T;
+        if (w) { while (e < n && w[e] < target) e++; }
+        else e = (int) target;
+        lo[t] = e;
+    }
+    lo[T] = n;
+}
+
+static void
+cap_ranges(int T)
+{
+    free(cst.elo); free(cst.nlo); free(cst.ilo);
+    cst.T = T;
+    cst.elo = TMALLOC(int, T + 1);
+    cst.nlo = TMALLOC(int, T + 1);
+    cst.ilo = TMALLOC(int, T + 1);
+    cap_split(cst.elo, cst.nent, cst.eoff, T);
+    cap_split(cst.nlo, cst.nnode, cst.noff, T);
+    cap_split(cst.ilo, cst.ninst, NULL, T);
 }
 
 /* evaluate one instance: charge state and integration -> m*geq, m*ceq */
@@ -182,55 +250,96 @@ CAPevalOne(CAPinstance *here, CKTcircuit *ckt, int cond1, double *geqM, double *
     return(OK);
 }
 
-struct CAPfuseJob { CAPinstance **inst; CKTcircuit *ckt; int cond1, T; int err[64]; };
+struct CAPjob { CKTcircuit *ckt; int cond1; int err[64]; };
+
+/* CAPevalOne on the flat arrays, with NIintegrate inlined for the
+   trapezoidal rule (orders 1 and 2): the same operations in the same order */
+static void
+CAPevalTrap(int i0, int i1, CKTcircuit *ckt, int cond1)
+{
+    const double *rhsOld = ckt->CKTrhsOld;
+    double *s0 = ckt->CKTstate0, *s1 = ckt->CKTstate1;
+    const double ag0 = ckt->CKTag[0], ag1 = ckt->CKTag[1];
+    const long mode = ckt->CKTmode;
+    const int order2 = ckt->CKTorder == 2;
+    const int initpred = (mode & MODEINITPRED) != 0, inittran = (mode & MODEINITTRAN) != 0;
+    int i;
+
+    NG_IGNORE(initpred);
+    for (i = i0; i < i1; i++) {
+        int q = cst.qs[i];
+        double vcap, geq, ceq;
+        if (cond1)
+            vcap = cst.ic[i];
+        else
+            vcap = rhsOld[cst.pn[i]] - rhsOld[cst.nn[i]];
+#ifndef PREDICTOR
+        if (initpred) {
+            s0[q] = s1[q];
+        } else {
+#endif
+            s0[q] = cst.cap[i] * vcap;
+            if (inittran)
+                s1[q] = s0[q];
+#ifndef PREDICTOR
+        }
+#endif
+        if (order2)
+            s0[q + 1] = - s1[q + 1] * ag1 + ag0 * (s0[q] - s1[q]);
+        else
+            s0[q + 1] = ag0 * s0[q] + ag1 * s1[q];
+        ceq = s0[q + 1] - ag0 * s0[q];
+        geq = ag0 * cst.cap[i];
+        if (inittran)
+            s1[q + 1] = s0[q + 1];
+        cst.geq[i] = cst.mul[i] * geq;
+        cst.ceq[i] = cst.mul[i] * ceq;
+    }
+}
 
 static int
-CAPfuseItem(int t, void *arg)
+CAPevalItem(int t, void *arg)
 {
-    struct CAPfuseJob *j = (struct CAPfuseJob *) arg;
-    CKTcircuit *ckt = j->ckt;
-    double *rhs = ckt->CKTrhs;
-    double *sl = cst.slots + (size_t) t * cst.nshared;
-    double *rsl = cst.rslots + (size_t) t * cst.nrshared;
+    struct CAPjob *j = (struct CAPjob *) arg;
     int i, e = 0;
-
-    memset(sl, 0, sizeof(double) * (size_t) cst.nshared);
-    memset(rsl, 0, sizeof(double) * (size_t) cst.nrshared);
-    for (i = cst.lo[t]; i < cst.lo[t + 1]; i++) {
-        CAPinstance *here = j->inst[i];
-        double **red = cst.red + 4 * (size_t) i;
-        int *rr = cst.rhsred + 2 * (size_t) i;
-        double geqM, ceqM;
-        e = CAPevalOne(here, ckt, j->cond1, &geqM, &ceqM);
+    CKTcircuit *ckt = j->ckt;
+    if ((ckt->CKTmode & (MODETRAN | MODEAC)) && ckt->CKTintegrateMethod == TRAPEZOIDAL &&
+        (ckt->CKTorder == 1 || ckt->CKTorder == 2)) {
+        CAPevalTrap(cst.ilo[t], cst.ilo[t + 1], ckt, j->cond1);
+        j->err[t] = 0;
+        return 0;
+    }
+    for (i = cst.ilo[t]; i < cst.ilo[t + 1]; i++) {
+        e = CAPevalOne(cst.inst[i], j->ckt, j->cond1, &cst.geq[i], &cst.ceq[i]);
         if (e) break;
-        *red[0] += geqM;
-        *red[1] += geqM;
-        *red[2] -= geqM;
-        *red[3] -= geqM;
-        if (rr[0] >= 0) rhs[rr[0]] -= ceqM; else rsl[-rr[0] - 1] -= ceqM;
-        if (rr[1] >= 0) rhs[rr[1]] += ceqM; else rsl[-rr[1] - 1] += ceqM;
     }
     j->err[t] = e;
     return 0;
 }
 
-struct CAPreduceJob { CKTcircuit *ckt; int T; };
-
 static int
-CAPreduceItem(int r, void *arg)
+CAPstampItem(int t, void *arg)
 {
-    struct CAPreduceJob *j = (struct CAPreduceJob *) arg;
-    int T = j->T, t, k;
-    int k0 = (int)((long) cst.nshared * r / T), k1 = (int)((long) cst.nshared * (r + 1) / T);
-    int i0 = (int)((long) cst.nrshared * r / T), i1 = (int)((long) cst.nrshared * (r + 1) / T);
+    struct CAPjob *j = (struct CAPjob *) arg;
     double *rhs = j->ckt->CKTrhs;
-    for (t = 0; t < T; t++) {
-        const double *sl = cst.slots + (size_t) t * cst.nshared;
-        const double *rsl = cst.rslots + (size_t) t * cst.nrshared;
-        for (k = k0; k < k1; k++)
-            *cst.targets[k] += sl[k];
-        for (k = i0; k < i1; k++)
-            rhs[cst.rtargets[k]] += rsl[k];
+    const double *g = cst.geq, *c = cst.ceq;
+    int e, k;
+    for (e = cst.elo[t]; e < cst.elo[t + 1]; e++) {
+        double *p = cst.ent[e];
+        double s = *p;
+        for (k = cst.eoff[e]; k < cst.eoff[e + 1]; k++) {
+            int q = cst.esrc[k];
+            if (q & 1) s -= g[q >> 1]; else s += g[q >> 1];
+        }
+        *p = s;
+    }
+    for (e = cst.nlo[t]; e < cst.nlo[t + 1]; e++) {
+        double s = rhs[cst.node[e]];
+        for (k = cst.noff[e]; k < cst.noff[e + 1]; k++) {
+            int q = cst.nsrc[k];
+            if (q & 1) s -= c[q >> 1]; else s += c[q >> 1];
+        }
+        rhs[cst.node[e]] = s;
     }
     return 0;
 }
@@ -270,17 +379,19 @@ CAPload(GENmodel *inModel, CKTcircuit *ckt)
             int T = ngpool_threads();
             if (T > 1 && T <= 64 && model->CAPinstArray &&
                 model->CAPinstCount >= ckt->CKTompMinInst) {
-                struct CAPfuseJob j;
-                struct CAPreduceJob rj;
+                struct CAPjob j;
                 int t;
-                if (!cst.valid || cst.nthreads != T || cst.ninst != model->CAPinstCount)
-                    cap_tables_build(model, ckt, T);
-                j.inst = model->CAPinstArray; j.ckt = ckt; j.cond1 = cond1; j.T = T;
-                ngpool_run_chunk(T, CAPfuseItem, &j, 1);
+                if (!cst.valid || cst.ninst != model->CAPinstCount || cst.inst != model->CAPinstArray)
+                    cap_tables_build(model, ckt);
+                if (cst.T != T || !cst.elo)
+                    cap_ranges(T);
+                if (!cst.vvalid)
+                    cap_values();
+                j.ckt = ckt; j.cond1 = cond1;
+                ngpool_run_chunk(T, CAPevalItem, &j, 1);
                 for (t = 0; t < T; t++)
                     if (j.err[t]) return(j.err[t]);
-                rj.ckt = ckt; rj.T = T;
-                ngpool_run_chunk(T, CAPreduceItem, &rj, 1);
+                ngpool_run_chunk(T, CAPstampItem, &j, 1);
                 return(OK);
             }
         }

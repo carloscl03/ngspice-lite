@@ -18,6 +18,7 @@ Modified: September 2003 Paolo Nenzi
 int
 CAPparam(int param, IFvalue *value, GENinstance *inst, IFvalue *select)
 {
+    CAPValuesInvalidate();
     double scale;
 
     CAPinstance *here = (CAPinstance*)inst;
