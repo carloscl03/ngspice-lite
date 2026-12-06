@@ -679,6 +679,7 @@ static struct library *read_a_lib(const char *y, const char *dir_name,
         FILE *secfp = NULL;
 
         FILE *newfp = fopen(y_resolved, "r");
+        inp_bigbuf(newfp);
 
         if (!newfp) {
             fprintf(cp_err, "Error: Could not open library file %s\n", y);
@@ -689,7 +690,7 @@ static struct library *read_a_lib(const char *y, const char *dir_name,
         if (section) {
             secfp = lib_section_stream(newfp, section, &first_line);
             if (secfp) {
-                fclose(newfp);
+                inp_fclose(newfp);
                 newfp = secfp;
             } else {
                 rewind(newfp);
@@ -713,7 +714,7 @@ static struct library *read_a_lib(const char *y, const char *dir_name,
         for (tmpdeck = lib->deck; tmpdeck; tmpdeck = tmpdeck->nextcard)
             tmpdeck->linenum_orig = cnumber++;
 
-        fclose(newfp);
+        inp_fclose(newfp);
     }
 
     txfree(yy);
@@ -1690,6 +1691,7 @@ static struct inp_read_t inp_read(FILE* fp, int call_depth, const char* dir_name
                 }
 
                 newfp = fopen(y_resolved, "r");
+                inp_bigbuf(newfp);
 
                 if (!newfp) {
                     fprintf(cp_err, "Error: .include statement failed.\n"
@@ -1722,7 +1724,7 @@ static struct inp_read_t inp_read(FILE* fp, int call_depth, const char* dir_name
                     dir_name = y_dir_name;
                 tfree(y_resolved);
 
-                (void)fclose(newfp);
+                (void)inp_fclose(newfp);
             }
 
             /* Make the .include a comment */
@@ -2105,6 +2107,48 @@ is_plain_filename(const char *p)
 
 #endif
 
+
+/* fork-lite: a large stdio buffer for the netlist and library files.
+   stdio sizes its buffer from st_blksize, which some file systems report as
+   512 bytes (the Windows drive mounted into Docker Desktop over 9p): reading
+   a 24 MB extracted netlist then took 47 k read calls and 5.2 s instead of
+   0.08 s. glibc ignores the size unless the buffer is supplied, so the
+   buffer is allocated here and freed by inp_fclose(). Must be called before
+   the first read. */
+struct inp_bb { FILE *fp; char *buf; struct inp_bb *next; };
+static struct inp_bb *inp_bb_list;
+
+void inp_bigbuf(FILE *fp)
+{
+    struct inp_bb *b;
+    if (!fp)
+        return;
+    b = TMALLOC(struct inp_bb, 1);
+    b->buf = TMALLOC(char, (size_t) 1 << 18);
+    if (setvbuf(fp, b->buf, _IOFBF, (size_t) 1 << 18) != 0) {
+        tfree(b->buf);
+        tfree(b);
+        return;
+    }
+    b->fp = fp;
+    b->next = inp_bb_list;
+    inp_bb_list = b;
+}
+
+int inp_fclose(FILE *fp)
+{
+    struct inp_bb **pb, *b;
+    int r = fclose(fp);
+    for (pb = &inp_bb_list; *pb; pb = &(*pb)->next)
+        if ((*pb)->fp == fp) {
+            b = *pb;
+            *pb = b->next;
+            tfree(b->buf);
+            tfree(b);
+            break;
+        }
+    return r;
+}
 
 FILE *inp_pathopen(const char *name, const char *mode)
 {

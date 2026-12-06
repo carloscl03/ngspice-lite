@@ -1493,8 +1493,9 @@ int main(int argc, char **argv)
                         gotone = TRUE;
                     }
                 }
+                inp_bigbuf(tp);
                 append_to_stream(tempfile, tp);
-                fclose(tp);
+                inp_fclose(tp);
             }
 
             fseek(tempfile, 0L, SEEK_SET);
