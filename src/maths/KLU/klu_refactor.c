@@ -303,6 +303,123 @@ klu_rf_par(KLU_numeric *Numeric, KLU_common *Common, Int block, Int k1, Int nk,
     *poff += ps.offtotal ;
     return 1 ;
 }
+
+/* fork-lite: row scale factors on the thread pool.
+
+   KLU_scale walks A by columns and scatters a read-modify-write into Rs,
+   which is a quarter of a refactorisation on a large circuit matrix. Here a
+   row index of A (for each row, the positions of its entries in Ax, in
+   ascending column order) is built once per pattern, and each thread then
+   computes Rs for a range of rows. Every row sees its entries in the same
+   order as in KLU_scale, so Rs is bit identical, including the NaN and
+   empty-row cases. The pattern is checked when the index is built; it is
+   rebuilt after every KLU_factor and when Ap, Ai or n change, and it is
+   only built once the same matrix has been refactored twice in a row. */
+
+#define KLU_SCALE_MINN     4000
+#define KLU_SCALE_CHUNKS   8          /* row ranges per thread */
+
+static struct {
+    int valid, gen, seen_gen ;
+    Int n, nz, *Ap, *Ai ;             /* key of the built index */
+    Int seen_n, *seen_Ap, *seen_Ai ;  /* key of the last call */
+    Int *Rp, *Rx ;                    /* row pointers (n+1), positions in Ax (nz) */
+} sc ;
+
+struct sc_job { const double *Ax ; double *Rs ; Int n, per ; Int scale ; } ;
+
+static int
+sc_item (int i, void *arg)
+{
+    const struct sc_job *j = (const struct sc_job *) arg ;
+    const Int *Rp = sc.Rp, *Rx = sc.Rx ;
+    const double *Ax = j->Ax ;
+    Int row = (Int) i * j->per, hi = row + j->per, q ;
+    if (hi > j->n) hi = j->n ;
+    for ( ; row < hi ; row++)
+    {
+        double r = 0, a ;
+        Int qend = Rp [row + 1] ;
+        if (j->scale == 1)
+            for (q = Rp [row] ; q < qend ; q++) { ABS (a, Ax [Rx [q]]) ; r += a ; }
+        else
+            for (q = Rp [row] ; q < qend ; q++) { ABS (a, Ax [Rx [q]]) ; r = MAX (r, a) ; }
+        if (r == 0.0) r = 1.0 ;
+        j->Rs [row] = r ;
+    }
+    return 0 ;
+}
+
+/* 1 = valid pattern, 0 = invalid (Common->status set), -1 = out of memory */
+static int
+sc_build (Int n, Int *Ap, Int *Ai, KLU_common *Common)
+{
+    Int col, p, row, nz, *Rp, *Rx ;
+    sc.valid = 0 ;
+    if (Ap [0] != 0 || Ap [n] < 0) { Common->status = KLU_INVALID ; return 0 ; }
+    nz = Ap [n] ;
+    Rp = (Int *) realloc (sc.Rp, (size_t) (n + 1) * sizeof (Int)) ;
+    if (!Rp) return -1 ;
+    sc.Rp = Rp ;
+    Rx = (Int *) realloc (sc.Rx, (size_t) (nz > 0 ? nz : 1) * sizeof (Int)) ;
+    if (!Rx) return -1 ;
+    sc.Rx = Rx ;
+    for (row = 0 ; row <= n ; row++) Rp [row] = 0 ;
+    for (col = 0 ; col < n ; col++)
+    {
+        if (Ap [col] > Ap [col + 1]) { Common->status = KLU_INVALID ; return 0 ; }
+        for (p = Ap [col] ; p < Ap [col + 1] ; p++)
+        {
+            row = Ai [p] ;
+            if (row < 0 || row >= n) { Common->status = KLU_INVALID ; return 0 ; }
+            Rp [row + 1]++ ;
+        }
+    }
+    for (row = 0 ; row < n ; row++) Rp [row + 1] += Rp [row] ;
+    /* fill in ascending column order; Rp [row] is used as the cursor and
+       shifted back afterwards */
+    for (col = 0 ; col < n ; col++)
+        for (p = Ap [col] ; p < Ap [col + 1] ; p++)
+            Rx [Rp [Ai [p]]++] = p ;
+    for (row = n ; row > 0 ; row--) Rp [row] = Rp [row - 1] ;
+    Rp [0] = 0 ;
+    sc.valid = 1 ; sc.gen = klu_rf_factor_gen ;
+    sc.n = n ; sc.nz = nz ; sc.Ap = Ap ; sc.Ai = Ai ;
+    return 1 ;
+}
+
+/* 1 = Rs computed, 0 = invalid matrix, -1 = not handled (use KLU_scale) */
+static int
+klu_scale_par (Int scale, Int n, Int *Ap, Int *Ai, double *Ax, double *Rs, KLU_common *Common)
+{
+    int T = ngpool_threads (), r, items ;
+    struct sc_job job ;
+    int repeat ;
+
+    if (scale < 1 || n < KLU_SCALE_MINN || T < 2 || Ap == NULL || Ai == NULL || Ax == NULL || Rs == NULL)
+        return -1 ;
+    if (T > KLU_PAR_MAXTHREADS)
+        T = KLU_PAR_MAXTHREADS ;
+    if (!sc.valid || sc.gen != klu_rf_factor_gen || sc.n != n || sc.Ap != Ap || sc.Ai != Ai ||
+        sc.nz != Ap [n])
+    {
+        repeat = sc.seen_gen == klu_rf_factor_gen && sc.seen_n == n && sc.seen_Ap == Ap &&
+                 sc.seen_Ai == Ai ;
+        sc.seen_gen = klu_rf_factor_gen ; sc.seen_n = n ; sc.seen_Ap = Ap ; sc.seen_Ai = Ai ;
+        if (!repeat)
+            return -1 ;
+        r = sc_build (n, Ap, Ai, Common) ;
+        if (r <= 0)
+            return r < 0 ? -1 : 0 ;
+    }
+    Common->status = KLU_OK ;
+    job.Ax = Ax ; job.Rs = Rs ; job.n = n ; job.scale = scale ;
+    items = T * KLU_SCALE_CHUNKS ;
+    job.per = (n + items - 1) / items ;
+    items = (int) ((n + job.per - 1) / job.per) ;
+    ngpool_run_n (items, sc_item, &job, 1, T) ;
+    return 1 ;
+}
 #endif
 
 Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
@@ -411,6 +528,14 @@ Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
     /* do no scale, or check the input matrix, if scale < 0 */
     if (scale >= 0)
     {
+#ifndef COMPLEX
+        int sr = klu_scale_par (scale, n, Ap, Ai, Ax, Rs, Common) ;
+        if (sr == 0)
+        {
+            return (FALSE) ;
+        }
+        if (sr < 0)
+#endif
         /* check for out-of-range indices, but do not check for duplicates */
         if (!KLU_scale (scale, n, Ap, Ai, Ax, Rs, NULL, Common))
         {
