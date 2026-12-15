@@ -44,6 +44,7 @@ BSIM4v5TruncInvalidate(void)
     tq.ninst = 0 ;
 }
 
+#ifdef USE_OMP
 static int
 BSIM4v5TruncList(BSIM4v5model *model)
 {
@@ -197,6 +198,8 @@ BSIM4v5TruncItem(int t, void *arg)
     return 0 ;
 }
 
+#endif /* USE_OMP */
+
 int
 BSIM4v5trunc(
 GENmodel *inModel,
@@ -205,18 +208,16 @@ double *timeStep)
 {
 BSIM4v5model *model = (BSIM4v5model*)inModel;
 BSIM4v5instance *here;
-#ifndef STEPDEBUG
+#if defined(USE_OMP) && !defined(STEPDEBUG)
     {
         struct BSIM4v5TerrPre pre ;
         if (BSIM4v5TruncList (model) && BSIM4v5TerrPrep (&pre, ckt))
         {
             struct BSIM4v5TruncJob j ;
             int t, T = 1 ;
-#ifdef USE_OMP
             T = ngpool_threads () ;
             if (T < 1 || T > 64 || model->BSIM4v5InstCount < ckt->CKTompMinInst)
                 T = 1 ;
-#endif
             j.p = &pre ; j.ckt = ckt ; j.T = T ;
             for (t = 0 ; t < T ; t++) j.ts[t] = *timeStep ;
             if (T > 1)

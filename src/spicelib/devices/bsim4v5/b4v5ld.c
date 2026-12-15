@@ -5481,6 +5481,9 @@ void BSIM4v5LoadRhsMat(GENmodel *inModel, CKTcircuit *ckt)
     BSIM4v5StampRange(InstArray, 0, InstCount, ckt->CKTrhs, NULL);
 }
 
+#else
+/* without OpenMP the load builds no stamp tables */
+void BSIM4v5StampTablesInvalidate(void) { }
 #endif
 
 
@@ -5516,6 +5519,7 @@ int BSIM4v5polyDepletion(
     return(0);
 }
 
+#ifdef USE_OMP
 /* ------------------------------------------------------------------------
  * fork-lite: fused evaluation + stamping.
  *
@@ -5636,3 +5640,4 @@ BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArr
     ngpool_run_chunk(T, BSIM4v5ReduceItem, &rj, 1);
     return job.err;
 }
+#endif /* USE_OMP */
