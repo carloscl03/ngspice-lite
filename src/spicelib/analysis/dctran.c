@@ -707,7 +707,7 @@ resume:
         }
 #endif
         /* Central solver step */
-        converged = NIiter(ckt,ckt->CKTtranMaxIter);
+        converged = NItranIter(ckt, ckt->CKTtranMaxIter);
 
         ckt->CKTstat->STATtimePts ++;
         ckt->CKTmode = (ckt->CKTmode&MODEUIC)|MODETRAN | MODEINITPRED;

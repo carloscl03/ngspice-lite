@@ -24,20 +24,17 @@ Modified: 2001 AlansFixes
 /* Limit the number of 'singular matrix' warnings */
 static int msgcount = 0;
 
-/* NIiter() - return value is non-zero for convergence failure */
+/* Newton iteration with exactly maxIter iterations allowed.
+ * Return value is non-zero for convergence failure. */
 
-int
-NIiter(CKTcircuit *ckt, int maxIter)
+static int
+ni_iterate(CKTcircuit *ckt, int maxIter)
 {
     double startTime, *OldCKTstate0 = NULL;
     int error, i, j;
 
     int iterno = 0;
     int ipass = 0;
-
-    /* some convergence issues that get resolved by increasing max iter */
-    if (maxIter < 100)
-        maxIter = 100;
 
     if ((ckt->CKTmode & MODETRANOP) && (ckt->CKTmode & MODEUIC)) {
         SWAP(double *, ckt->CKTrhs, ckt->CKTrhsOld);
@@ -386,6 +383,32 @@ NIiter(CKTcircuit *ckt, int maxIter)
         /* CKTdump(ckt); */
     }
     /*NOTREACHED*/
+}
+
+
+/* NIiter() - return value is non-zero for convergence failure.
+ * The limit is raised to at least 100 iterations: some operating point
+ * and sweep problems only converge with more iterations than requested. */
+
+int
+NIiter(CKTcircuit *ckt, int maxIter)
+{
+    if (maxIter < 100)
+        maxIter = 100;
+    return ni_iterate(ckt, maxIter);
+}
+
+
+/* NItranIter() - Newton solve of one transient time step that honours the
+ * caller's limit (itl4).  A step that needs more iterations is rejected and
+ * retried with a smaller time step instead of being accepted after a long
+ * search: across a regenerative transition the discretized system can have
+ * more than one solution, and a long search may end on either of them. */
+
+int
+NItranIter(CKTcircuit *ckt, int maxIter)
+{
+    return ni_iterate(ckt, maxIter);
 }
 
 void NIresetwarnmsg(void) {
