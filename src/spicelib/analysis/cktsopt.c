@@ -205,6 +205,24 @@ CKTsetOpt(CKTcircuit *ckt, JOB *anal, int opt, IFvalue *val)
             "    compilation with preprocessor flag 'PREDICTOR' is required.\n");
 #endif
         break;
+    case OPT_LTEVGLOBAL:
+        task->TSKlteVglobal = (val->iValue != 0);
+        break;
+    case OPT_REGENLIMIT:
+        task->TSKregenLimit = (val->iValue != 0);
+        break;
+    case OPT_REGENM:
+        task->TSKregenM = val->rValue;
+        break;
+    case OPT_TRANROBUST:
+#ifdef PREDICTOR
+        task->TSKtranRobust = (val->iValue != 0);
+#else
+        task->TSKtranRobust = 0;
+        fprintf(stderr, "Warning: Option 'tranrobust' ignored,\n"
+            "    compilation with preprocessor flag 'PREDICTOR' is required.\n");
+#endif
+        break;
 /* gtri - begin - wbk - add new options */
 #ifdef XSPICE
     case OPT_EVT_MAX_OP_ALTER:
@@ -380,7 +398,11 @@ static IFparm OPTtbl[] = {
  { "ltereltol", OPT_LTERELTOL,IF_SET | IF_REAL ,"Relative error tolerence" },
  { "lteabstol", OPT_LTEABSTOL,IF_SET | IF_REAL,"Absolute error tolerence" },
  { "ltetrtol", OPT_LTETRTOL,IF_SET | IF_REAL,"Truncation error overestimation factor" },
- { "newtrunc", OPT_NEWTRUNC,IF_SET | IF_FLAG,"voltage controlled truncation" }
+ { "newtrunc", OPT_NEWTRUNC,IF_SET | IF_FLAG,"voltage controlled truncation" },
+ { "ltevglobal", OPT_LTEVGLOBAL, IF_SET | IF_FLAG, "newtrunc: voltage tolerance relative to the largest |v| of the analysis" },
+ { "regenlimit", OPT_REGENLIMIT, IF_SET | IF_FLAG, "Limit the time step on regenerating (growing) modes (with newtrunc)" },
+ { "regenm", OPT_REGENM, IF_SET | IF_REAL, "Growth threshold of regenlimit (0: trapezoidal 3, gear 2)" },
+ { "tranrobust", OPT_TRANROBUST, IF_SET | IF_FLAG, "Preset: method=gear, newtrunc, ltevglobal, regenlimit, ltetrtol=7" }
 
 };
 

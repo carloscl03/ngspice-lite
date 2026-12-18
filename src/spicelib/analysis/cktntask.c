@@ -86,6 +86,10 @@ CKTnewTask(CKTcircuit *ckt, TSKtask **taskPtr, IFuid taskName, TSKtask **defPtr)
         tsk->TSKlteAbstol       = def->TSKlteAbstol;
         tsk->TSKlteTrtol       = def->TSKlteTrtol;
         tsk->TSKnewtrunc       = def->TSKnewtrunc;
+        tsk->TSKlteVglobal     = def->TSKlteVglobal;
+        tsk->TSKregenLimit     = def->TSKregenLimit;
+        tsk->TSKregenM         = def->TSKregenM;
+        tsk->TSKtranRobust     = def->TSKtranRobust;
     } else {
 #endif /*CDHW*/
 
@@ -101,6 +105,10 @@ CKTnewTask(CKTcircuit *ckt, TSKtask **taskPtr, IFuid taskName, TSKtask **defPtr)
         tsk->TSKlteAbstol       = 1e-6;
         tsk->TSKlteTrtol        = 500.;
         tsk->TSKnewtrunc        = 0;
+        tsk->TSKlteVglobal      = 0;
+        tsk->TSKregenLimit      = 0;
+        tsk->TSKregenM          = 0;
+        tsk->TSKtranRobust      = 0;
         tsk->TSKtrtol           = 7.;
         tsk->TSKbypass          = 0;
         tsk->TSKtranMaxIter     = 10;

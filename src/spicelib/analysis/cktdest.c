@@ -98,6 +98,7 @@ CKTdestroy(CKTcircuit *ckt)
     }
 #endif
 
+    CKTregenFree(ckt);
     FREE(ckt->CKTstat->STATdevNum);
     FREE(ckt->CKTstat->devCounts);
     FREE(ckt->CKTstat->devTimes);

@@ -194,6 +194,9 @@ DCtran(CKTcircuit *ckt,
         ckt->CKTtime = 0;
         ckt->CKTdelta = 0;
         ckt->CKTbreak = 1;
+        ckt->CKTlteVmax = 0;
+        ckt->CKTtruncOrderTest = 0;
+        CKTregenReset(ckt);
         firsttime = 1;
         save_mode = (ckt->CKTmode&MODEUIC) | MODETRANOP | MODEINITJCT;
         save_order = ckt->CKTorder;
@@ -845,7 +848,9 @@ resume:
                 if ((ckt->CKTorder == 1) && (ckt->CKTmaxOrder > 1)) {
                     newdelta = ckt->CKTdelta;
                     ckt->CKTorder = 2;
+                    ckt->CKTtruncOrderTest = 1;
                     error = CKTtrunc(ckt, &newdelta);
+                    ckt->CKTtruncOrderTest = 0;
                     if (error) {
                         UPDATE_STATS(DOING_TRAN);
                         return(error);

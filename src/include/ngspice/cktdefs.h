@@ -231,6 +231,12 @@ struct CKTcircuit {
     double CKTlteAbstol;        /* absolute error in voltage based truncation error estimation */
     double CKTlteTrtol;         /* scaling time step in voltage based truncation error estimation */
     int CKTnewtrunc;            /* enable lte (local truncation error) based on voltages */
+    int CKTlteVglobal;          /* newtrunc: voltage tolerance relative to the largest |v| of the analysis */
+    double CKTlteVmax;          /* largest |v| over the voltage nodes so far (newtrunc with lteVglobal) */
+    int CKTregenLimit;          /* step limit for regenerating (growing) modes, see CKTtrunc */
+    double CKTregenM;           /* growth threshold of that limit, 0: by method (trapezoidal 3, gear 2) */
+    int CKTtruncOrderTest;      /* set by DCtran while CKTtrunc only tests an order raise */
+    struct CKTregen *CKTregen;  /* state of the regeneration limit */
     double CKTgmin;             /* .options GMIN */
     double CKTgshunt;           /* .options RSHUNT */
     double CKTcshunt;           /* .options CSHUNT */
@@ -430,6 +436,8 @@ extern int CKTtemp(CKTcircuit *);
 extern char *CKTtrouble(CKTcircuit *, char *);
 extern void CKTterr(int , CKTcircuit *, double *);
 extern int CKTtrunc(CKTcircuit *, double *);
+extern void CKTregenReset(CKTcircuit *);
+extern void CKTregenFree(CKTcircuit *);
 extern int CKTtypelook(char *);
 extern int DCOaskQuest(CKTcircuit *, JOB *, int , IFvalue *);
 extern int DCOsetParm(CKTcircuit  *, JOB *, int , IFvalue *);

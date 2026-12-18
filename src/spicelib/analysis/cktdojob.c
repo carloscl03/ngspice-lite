@@ -118,11 +118,29 @@ CKTdoJob(CKTcircuit* ckt, int reset, TSKtask* task)
     ckt->CKTlteAbstol = task->TSKlteAbstol;
     ckt->CKTlteTrtol = task->TSKlteTrtol;
     ckt->CKTnewtrunc = task->TSKnewtrunc;
+    ckt->CKTlteVglobal = task->TSKlteVglobal;
+    ckt->CKTregenLimit = task->TSKregenLimit;
+    ckt->CKTregenM = task->TSKregenM;
+
+    /* Preset 'tranrobust': gear integration (its truncation estimate tracks
+       the actual local error, the trapezoidal one misses the error of fast
+       switching events), voltage based truncation with the tolerance taken
+       relative to the largest node voltage of the analysis, and the step
+       limit for regenerating modes. It overrides method and ltetrtol. */
+    if (task->TSKtranRobust) {
+        ckt->CKTintegrateMethod = GEAR;
+        ckt->CKTnewtrunc = 1;
+        ckt->CKTlteVglobal = 1;
+        ckt->CKTregenLimit = 1;
+        ckt->CKTlteTrtol = 7;
+    }
 
     fprintf(stdout, "Doing analysis at TEMP = %f and TNOM = %f\n\n",
         ckt->CKTtemp - CONSTCtoK, ckt->CKTnomTemp - CONSTCtoK);
 
-    if (ckt->CKTnewtrunc)
+    if (task->TSKtranRobust)
+        fprintf(stdout, "Note: tranrobust: gear, voltage based truncation (global reference), regeneration limit\n");
+    else if (ckt->CKTnewtrunc)
         fprintf(stdout, "Note: Voltage based truncation error correction selected\n");
 
     /* call altermod and alter on device and model parameters assembled in

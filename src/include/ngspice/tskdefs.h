@@ -52,6 +52,10 @@ struct TSKtask {
     double TSKlteAbstol;
     double TSKlteTrtol;
     unsigned int TSKnewtrunc:1; /* voltage controlled truncation */
+    unsigned int TSKlteVglobal:1; /* newtrunc tolerance from the largest |v| of the analysis */
+    unsigned int TSKregenLimit:1; /* step limit for regenerating modes */
+    unsigned int TSKtranRobust:1; /* preset: gear, newtrunc, lteVglobal, regenLimit, ltetrtol 7 */
+    double TSKregenM;             /* growth threshold of the regeneration limit (0: by method) */
     double TSKgmin;
     double TSKgshunt;   /* shunt conductance (CKTdiagGmin) */
     double TSKcshunt;   /* shunt capacitor to ground */
