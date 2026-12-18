@@ -14,6 +14,16 @@ Author: 1985 Thomas L. Quarles
 #include "ngspice/ifsim.h"
 #include "ngspice/sperror.h"
 
+/* Two breakpoints closer than minbreak, or equal up to the rounding of
+   their computation (the same instant reached by two sources, as
+   per*n and a parsed time), are one breakpoint: the time loop takes
+   a point within 100 ulps of a breakpoint as the breakpoint, and the
+   first step after it is limited to a tenth of the distance to the
+   next one, so a pair kept apart forces a step below the resolution
+   of the time, where the solution is rounding noise.  */
+#define BRK_CLOSE(later, earlier) \
+    ((later) - (earlier) <= ckt->CKTminBreak || AlmostEqualUlps(later, earlier, 100))
+
 /* define to enable breakpoint trace code */
 /* #define TRACE_BREAKPOINT */
 
@@ -42,7 +52,7 @@ CKTsetBreak(CKTcircuit *ckt, double time)
     }
     for(i=0;i<ckt->CKTbreakSize;i++) {
         if(ckt->CKTbreaks[i]>time) { /* passed */
-            if((ckt->CKTbreaks[i]-time) <= ckt->CKTminBreak) {
+            if(BRK_CLOSE(ckt->CKTbreaks[i], time)) {
                 /* very close together - take earlier point */
 #ifdef TRACE_BREAKPOINT
                 printf("[t:%e] \t %e replaces %e\n", ckt->CKTtime, time,
@@ -52,7 +62,7 @@ CKTsetBreak(CKTcircuit *ckt, double time)
                 ckt->CKTbreaks[i] = time;
                 return(OK);
             }
-            if(i>0 && time-ckt->CKTbreaks[i-1] <= ckt->CKTminBreak) {
+            if(i>0 && BRK_CLOSE(time, ckt->CKTbreaks[i-1])) {
                 /* very close together, but after, so skip */
 #ifdef TRACE_BREAKPOINT
                 printf("[t:%e] \t %e skipped\n", ckt->CKTtime, time);
@@ -82,7 +92,7 @@ CKTsetBreak(CKTcircuit *ckt, double time)
         }
     }
     /* never found it - beyond end of time - extend out idea of time */
-    if(ckt->CKTbreaks && time-ckt->CKTbreaks[ckt->CKTbreakSize-1]<=ckt->CKTminBreak) {
+    if(ckt->CKTbreaks && BRK_CLOSE(time, ckt->CKTbreaks[ckt->CKTbreakSize-1])) {
         /* very close tegether - keep earlier, throw out new point */
 #ifdef TRACE_BREAKPOINT
                 printf("[t:%e] \t %e skipped (at the end)\n", ckt->CKTtime, time);
