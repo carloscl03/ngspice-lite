@@ -42,6 +42,9 @@ extern int sharedsync(double*, double*, double, double, double, int, int*, int);
 extern int ng_ident;      /* for debugging */
 #endif
 
+/* trtol of the start-up after a uic start (see the first time point) */
+#define STARTUP_TRTOL 7.0
+
 #define INIT_STATS() \
 do { \
     startTime = SPfrontEnd->IFseconds();        \
@@ -83,6 +86,8 @@ DCtran(CKTcircuit *ckt,
     int startIters;
     int converged;
     int firsttime;
+    double startup_trtol = 0.0; /* trtol to restore after the uic start-up */
+    double startup_h = 0.0;     /* first step, end of the start-up */
     int error;
 #ifdef WANT_SENSE2
     int save, save2, size;
@@ -197,6 +202,7 @@ DCtran(CKTcircuit *ckt,
         ckt->CKTlteVmax = 0;
         ckt->CKTtruncOrderTest = 0;
         CKTregenReset(ckt);
+        CKTringReset(ckt);
         firsttime = 1;
         save_mode = (ckt->CKTmode&MODEUIC) | MODETRANOP | MODEINITJCT;
         save_order = ckt->CKTorder;
@@ -709,8 +715,17 @@ resume:
             g_mif_info.circuit.evt_step = ckt->CKTtime;
         }
 #endif
-        /* Central solver step */
-        converged = NItranIter(ckt, ckt->CKTtranMaxIter);
+        /* Central solver step.  A step honours itl4: one that needs a
+           longer Newton search is retried with a smaller step.  The first
+           time point keeps the iteration floor of NIiter: it solves from
+           the operating point or, with uic, from initial conditions that
+           need not be consistent with the circuit, and its Newton search is
+           long whatever the step, so cutting it only ends in "timestep too
+           small". */
+        if (firsttime)
+            converged = NIiter(ckt, ckt->CKTtranMaxIter);
+        else
+            converged = NItranIter(ckt, ckt->CKTtranMaxIter);
 
         ckt->CKTstat->STATtimePts ++;
         ckt->CKTmode = (ckt->CKTmode&MODEUIC)|MODETRAN | MODEINITPRED;
@@ -808,6 +823,23 @@ resume:
                 }
 #endif
                 firsttime = 0;
+                /* Start-up after uic.  The initial conditions need not be
+                   consistent with the circuit (internal nodes such as the
+                   body network of a MOSFET start where they are), so the
+                   first points carry a fast artificial transient and the
+                   truncation error they measure is that jump, not the
+                   error of a smooth solution.  A tight trtol then cuts the
+                   step to the femtosecond scale, where an unstable fast mode
+                   of the start (seen on the body nodes of 5 V devices,
+                   growing ~1/fs into forward bias) is followed until Newton
+                   fails; larger steps damp it.  Until the step is back to
+                   the first step, or the time reaches tstep, the step control
+                   uses trtol >= STARTUP_TRTOL (the SPICE2 value). */
+                if ((ckt->CKTmode & MODEUIC) && ckt->CKTtrtol < STARTUP_TRTOL) {
+                    startup_trtol = ckt->CKTtrtol;
+                    startup_h = ckt->CKTdelta;
+                    ckt->CKTtrtol = STARTUP_TRTOL;
+                }
 #if !defined SHARED_MODULE
                 /* no check on first time point */
                 goto nextTime; /* line 373 */
@@ -858,6 +890,17 @@ resume:
                     if (newdelta <= 1.05 * ckt->CKTdelta) {
                         ckt->CKTorder = 1;
                     }
+                }
+                /* trapezoidal ringing: take the next step with backward
+                   Euler, which damps the alternating mode (see CKTringCheck) */
+                if (ckt->CKTtrapRing && ckt->CKTintegrateMethod == TRAPEZOIDAL &&
+                    CKTringCheck(ckt))
+                    ckt->CKTorder = 1;
+                /* end of the start-up after uic (see the first time point) */
+                if (startup_trtol > 0.0 &&
+                    (newdelta >= startup_h || ckt->CKTtime >= ckt->CKTstep)) {
+                    ckt->CKTtrtol = startup_trtol;
+                    startup_trtol = 0.0;
                 }
                 /* time point OK  - 630 */
                 ckt->CKTdelta = newdelta;

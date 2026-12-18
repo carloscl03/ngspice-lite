@@ -1,7 +1,6 @@
 
 Circuit: code model test: d_source + d_state
 
-Reducing trtol to 1 for xspice 'A' devices
 Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
 
 
@@ -63,7 +62,6 @@ Transient analysis timestep backups:        0
 
 
 binary raw file
-Reducing trtol to 1 for xspice 'A' devices
 Doing analysis at TEMP = 27.000000 and TNOM = 27.000000
 
 

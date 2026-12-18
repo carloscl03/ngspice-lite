@@ -140,6 +140,7 @@ enum {
     OPT_REGENLIMIT,
     OPT_REGENM,
     OPT_TRANROBUST,
+    OPT_TRAPRING,
 };
 
 #ifdef XSPICE

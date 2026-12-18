@@ -237,6 +237,8 @@ struct CKTcircuit {
     double CKTregenM;           /* growth threshold of that limit, 0: by method (trapezoidal 3, gear 2) */
     int CKTtruncOrderTest;      /* set by DCtran while CKTtrunc only tests an order raise */
     struct CKTregen *CKTregen;  /* state of the regeneration limit */
+    int CKTtrapRing;            /* damp trapezoidal ringing with a backward Euler step */
+    struct CKTring *CKTring;    /* state of the ringing detector */
     double CKTgmin;             /* .options GMIN */
     double CKTgshunt;           /* .options RSHUNT */
     double CKTcshunt;           /* .options CSHUNT */
@@ -438,6 +440,9 @@ extern void CKTterr(int , CKTcircuit *, double *);
 extern int CKTtrunc(CKTcircuit *, double *);
 extern void CKTregenReset(CKTcircuit *);
 extern void CKTregenFree(CKTcircuit *);
+extern void CKTringReset(CKTcircuit *);
+extern void CKTringFree(CKTcircuit *);
+extern int CKTringCheck(CKTcircuit *);
 extern int CKTtypelook(char *);
 extern int DCOaskQuest(CKTcircuit *, JOB *, int , IFvalue *);
 extern int DCOsetParm(CKTcircuit  *, JOB *, int , IFvalue *);

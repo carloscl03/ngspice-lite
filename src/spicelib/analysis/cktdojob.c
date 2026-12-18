@@ -121,6 +121,7 @@ CKTdoJob(CKTcircuit* ckt, int reset, TSKtask* task)
     ckt->CKTlteVglobal = task->TSKlteVglobal;
     ckt->CKTregenLimit = task->TSKregenLimit;
     ckt->CKTregenM = task->TSKregenM;
+    ckt->CKTtrapRing = task->TSKtrapRing;
 
     /* Preset 'tranrobust': gear integration (its truncation estimate tracks
        the actual local error, the trapezoidal one misses the error of fast

@@ -50,7 +50,7 @@ CKTinit(CKTcircuit **ckt)		/* new circuit to create */
     sckt->CKTreltol = 1e-3;
     sckt->CKTchgtol = 1e-14;
     sckt->CKTvoltTol = 1e-6;
-    sckt->CKTtrtol = 7;
+    sckt->CKTtrtol = 1;
     sckt->CKTbypass = 0;
     sckt->CKTisSetup = 0;
 #ifdef XSPICE

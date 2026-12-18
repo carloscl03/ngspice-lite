@@ -14,6 +14,7 @@ Author: 1985 Thomas L. Quarles
 #include "ngspice/smpdefs.h"
 #include "ngspice/devdefs.h"
 #include "ngspice/sperror.h"
+#include "vsrc/vsrcdefs.h"
 
 /* Step limit for regenerating modes (.options regenlimit).
  *
@@ -64,6 +65,137 @@ void
 CKTregenFree(CKTcircuit *ckt)
 {
     FREE(ckt->CKTregen);
+}
+
+/* Trapezoidal ringing (.options trapring, on by default).
+ *
+ * The trapezoidal rule does not damp modes with h*lambda >> 1: after a fast
+ * event a capacitive current (an inductor or controlled source branch, or a
+ * node driven through a small capacitance) keeps alternating around its
+ * true value at every step, for as long as the step stays large. The charges
+ * are consistent, so the truncation error estimate does not see it, but the
+ * currents, and every quantity integrated from them, are wrong.
+ *
+ * Detector, run on every accepted trapezoidal point: an unknown whose last
+ * increments alternate in sign RING_N times in a row, with amplitudes within
+ * a factor RING_R of each other and above RING_K tolerances. The tolerance
+ * is taken against the scale of the unknown over the analysis (the largest
+ * |i| of that branch, the largest |v| of all nodes), not its instantaneous
+ * value: ringing of a few nA on a branch carrying mA is harmless and is not
+ * treated, ringing comparable to the signal is. On a hit the next step is
+ * taken with backward Euler (order 1), which removes the alternating
+ * component; the usual order test raises the order again afterwards. */
+#define RING_K 10.0
+#define RING_R 2.0
+#define RING_N 2
+
+struct CKTring {
+    int size;              /* number of unknowns, -1: history not started */
+    double *x;             /* last accepted solution */
+    double *d;             /* last increment */
+    double *m;             /* largest |x| so far (branch currents) */
+    unsigned char *n;      /* consecutive alternations */
+    unsigned char *v;      /* 1: voltage node, 2: voltage source branch (not checked) */
+    double vmax;           /* largest |v| over the voltage nodes */
+};
+
+void
+CKTringReset(CKTcircuit *ckt)
+{
+    if (ckt->CKTring)
+        ckt->CKTring->size = -1;
+}
+
+void
+CKTringFree(CKTcircuit *ckt)
+{
+    struct CKTring *r = ckt->CKTring;
+    if (!r)
+        return;
+    FREE(r->x);
+    FREE(r->d);
+    FREE(r->m);
+    FREE(r->n);
+    FREE(r->v);
+    FREE(ckt->CKTring);
+}
+
+/* called with the accepted solution in CKTrhs; returns 1 on ringing */
+int
+CKTringCheck(CKTcircuit *ckt)
+{
+    struct CKTring *r = ckt->CKTring;
+    int size = SMPmatSize(ckt->CKTmatrix), i, hit = 0;
+    const double *x = ckt->CKTrhs;
+
+    if (!r)
+        r = ckt->CKTring = TMALLOC(struct CKTring, 1);
+    if (r->size != size) {
+        CKTnode *node = ckt->CKTnodes;
+        FREE(r->x);
+        FREE(r->d);
+        FREE(r->m);
+        FREE(r->n);
+        FREE(r->v);
+        r->x = TMALLOC(double, size + 1);
+        r->d = TMALLOC(double, size + 1);
+        r->m = TMALLOC(double, size + 1);
+        r->n = TMALLOC(unsigned char, size + 1);
+        r->v = TMALLOC(unsigned char, size + 1);
+        r->vmax = 0;
+        for (i = 1; i <= size; i++) {
+            node = node->next;
+            r->v[i] = node->type == SP_VOLTAGE;
+            r->x[i] = x[i];
+            r->m[i] = fabs(x[i]);
+            if (r->v[i] && fabs(x[i]) > r->vmax)
+                r->vmax = fabs(x[i]);
+        }
+        /* the branch current of a voltage source is not a state of the
+           circuit but what the source delivers to it: when a source with a
+           ramp drives a capacitance (a clock on a gate) it alternates at
+           the ramp corners although nothing else rings, and a backward
+           Euler step there only damps the edge it drives (the charge a
+           switch injects).  Ringing inside the circuit shows on its own
+           unknowns. */
+        {
+            int vcode = CKTtypelook("Vsource");
+            if (vcode >= 0) {
+                VSRCmodel *model;
+                VSRCinstance *here;
+                for (model = (VSRCmodel *) ckt->CKThead[vcode]; model; model = VSRCnextModel(model))
+                    for (here = VSRCinstances(model); here; here = VSRCnextInstance(here))
+                        if (here->VSRCbranch > 0 && here->VSRCbranch <= size)
+                            r->v[here->VSRCbranch] = 2;
+            }
+        }
+        r->size = size;
+        return 0;
+    }
+    for (i = 1; i <= size; i++) {
+        double d0 = x[i] - r->x[i], d1 = r->d[i], a0 = fabs(d0), a1 = fabs(d1), tol;
+        if (r->v[i] == 2)
+            continue;
+        if (fabs(x[i]) > r->m[i])
+            r->m[i] = fabs(x[i]);
+        if (r->v[i] == 1) {
+            if (fabs(x[i]) > r->vmax)
+                r->vmax = fabs(x[i]);
+            tol = ckt->CKTreltol * r->vmax + ckt->CKTvoltTol;
+        } else
+            tol = ckt->CKTreltol * r->m[i] + ckt->CKTabstol;
+        if (d0 * d1 < 0 && a0 > RING_K * tol && a1 > RING_K * tol &&
+            a0 < RING_R * a1 && a1 < RING_R * a0) {
+            if (++r->n[i] >= RING_N)
+                hit = 1;
+        } else
+            r->n[i] = 0;
+        r->d[i] = d0;
+        r->x[i] = x[i];
+    }
+    if (hit)
+        memset(r->n, 0, (size_t) (size + 1));
+    return hit;
 }
 
 #ifdef PREDICTOR

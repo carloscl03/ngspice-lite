@@ -90,6 +90,7 @@ CKTnewTask(CKTcircuit *ckt, TSKtask **taskPtr, IFuid taskName, TSKtask **defPtr)
         tsk->TSKregenLimit     = def->TSKregenLimit;
         tsk->TSKregenM         = def->TSKregenM;
         tsk->TSKtranRobust     = def->TSKtranRobust;
+        tsk->TSKtrapRing       = def->TSKtrapRing;
     } else {
 #endif /*CDHW*/
 
@@ -109,7 +110,8 @@ CKTnewTask(CKTcircuit *ckt, TSKtask **taskPtr, IFuid taskName, TSKtask **defPtr)
         tsk->TSKregenLimit      = 0;
         tsk->TSKregenM          = 0;
         tsk->TSKtranRobust      = 0;
-        tsk->TSKtrtol           = 7.;
+        tsk->TSKtrapRing        = 1;
+        tsk->TSKtrtol           = 1.;
         tsk->TSKbypass          = 0;
         tsk->TSKtranMaxIter     = 10;
         tsk->TSKdcMaxIter       = 100;

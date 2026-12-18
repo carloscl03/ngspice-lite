@@ -56,6 +56,7 @@ struct TSKtask {
     unsigned int TSKregenLimit:1; /* step limit for regenerating modes */
     unsigned int TSKtranRobust:1; /* preset: gear, newtrunc, lteVglobal, regenLimit, ltetrtol 7 */
     double TSKregenM;             /* growth threshold of the regeneration limit (0: by method) */
+    int TSKtrapRing;              /* trapezoidal ringing damping (default on) */
     double TSKgmin;
     double TSKgshunt;   /* shunt conductance (CKTdiagGmin) */
     double TSKcshunt;   /* shunt capacitor to ground */
