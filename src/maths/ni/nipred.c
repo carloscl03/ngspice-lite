@@ -39,39 +39,13 @@ NIpred(CKTcircuit * ckt)
 
     switch (ckt->CKTintegrateMethod) {
 
-    case TRAPEZOIDAL: {
-        double dd0, dd1, a, b;
-        switch (ckt->CKTorder) {
-
-        case 1:
-            for (i = 0; i <= size; i++) {
-                dd0 = (ckt->CKTsols[0][i] - ckt->CKTsols[1][i]) /
-                    ckt->CKTdeltaOld[1];
-                ckt->CKTpred[i] = ckt->CKTrhs[i] = ckt->CKTsols[0][i] +
-                    ckt->CKTdeltaOld[0] * dd0;
-            }
-            break;
-
-        case 2:
-            for (i = 0; i <= size; i++) {
-                b = - ckt->CKTdeltaOld[0] / (2*ckt->CKTdeltaOld[1]);
-                a = 1 - b;
-                dd0 = (ckt->CKTsols[0][i] - ckt->CKTsols[1][i]) /
-                    ckt->CKTdeltaOld[1];
-                dd1 = (ckt->CKTsols[1][i] - ckt->CKTsols[2][i]) /
-                    ckt->CKTdeltaOld[2];
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTsols[0][i] +
-                    (b * dd1 + a * dd0) * ckt->CKTdeltaOld[0];
-            }
-            break;
-
-        default:
-            return(E_ORDER);
-        }
-    }
-        break;
-
+    /* Both methods: CKTagp (NIcomCof) extrapolates the polynomial through the
+     * last order+1 solutions to the new time point.  The trapezoidal
+     * predictor used to apply Adams-Bashforth weights to divided
+     * differences, which are derivatives at mid-interval, not at the
+     * solution points: its error was O(h^2) against the O(h^3) error of
+     * the corrector. */
+    case TRAPEZOIDAL:
     case GEAR:
         node = ckt->CKTnodes;
         switch (ckt->CKTorder) {

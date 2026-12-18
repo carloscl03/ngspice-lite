@@ -134,18 +134,14 @@ NIcomCof(CKTcircuit *ckt)
         return(E_METHOD);
 
     case TRAPEZOIDAL:
-        /*   ADAMS-BASHFORD PREDICTOR FOR TRAPEZOIDAL CORRECTOR
-         *     MAY BE SUPPLEMENTED BY SECOND ORDER GEAR CORRECTOR
-         *     AGP(1) STORES b0 AND AGP(2) STORES b1
-         */
-        arg = ckt->CKTdelta/(2*ckt->CKTdeltaOld[1]);
-        ckt->CKTagp[0] = 1+arg;
-        ckt->CKTagp[1] = -arg;
-        break;
-
     case GEAR:
 
         /*
+         *  Both methods use the polynomial through the last order+1
+         *  solutions, extrapolated to the new time point.  Its error has
+         *  the same order as the corrector's, which the truncation error
+         *  estimate in CKTtrunc (newtrunc) relies on.
+         *
          *  CONSTRUCT GEAR PREDICTOR COEFICENT MATRIX
          *  MUST STILL ACCOUNT FOR ARRAY AGP()
          *  KEEP THE SAME NAME FOR GMAT
