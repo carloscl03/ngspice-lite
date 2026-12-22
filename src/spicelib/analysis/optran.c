@@ -672,6 +672,14 @@ resume:
 
         ckt->CKTdeltaOld[0]=ckt->CKTdelta;
         NIcomCof(ckt);
+#ifdef PREDICTOR
+        /* As in DCtran: the voltage based truncation (newtrunc) compares
+           the solution with CKTpred, which only NIpred updates. Without
+           this call CKTpred keeps stale values (zero at the start), the
+           estimate sees the full node voltage as error and the step
+           shrinks until 'timestep too small'. */
+        error = NIpred(ckt);
+#endif /* PREDICTOR */
 
 #ifdef XSPICE
 /* gtri - begin - wbk - Add Breakpoint stuff */
