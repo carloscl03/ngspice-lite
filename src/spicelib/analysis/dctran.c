@@ -86,7 +86,9 @@ DCtran(CKTcircuit *ckt,
     int startIters;
     int converged;
     int firsttime;
+    int startup = 0;            /* in the start-up after uic */
     double startup_trtol = 0.0; /* trtol to restore after the uic start-up */
+    double startup_ltetrtol = 0.0; /* ltetrtol to restore after it */
     double startup_h = 0.0;     /* first step, end of the start-up */
     int error;
 #ifdef WANT_SENSE2
@@ -834,11 +836,18 @@ resume:
                    growing ~1/fs into forward bias) is followed until Newton
                    fails; larger steps damp it.  Until the step is back to
                    the first step, or the time reaches tstep, the step control
-                   uses trtol >= STARTUP_TRTOL (the SPICE2 value). */
-                if ((ckt->CKTmode & MODEUIC) && ckt->CKTtrtol < STARTUP_TRTOL) {
+                   uses trtol >= STARTUP_TRTOL (the SPICE2 value), and so
+                   does the voltage based one (ltetrtol) when newtrunc is on. */
+                if ((ckt->CKTmode & MODEUIC) &&
+                    (ckt->CKTtrtol < STARTUP_TRTOL ||
+                     (ckt->CKTnewtrunc && ckt->CKTlteTrtol < STARTUP_TRTOL))) {
+                    startup = 1;
                     startup_trtol = ckt->CKTtrtol;
+                    startup_ltetrtol = ckt->CKTlteTrtol;
                     startup_h = ckt->CKTdelta;
-                    ckt->CKTtrtol = STARTUP_TRTOL;
+                    ckt->CKTtrtol = MAX(ckt->CKTtrtol, STARTUP_TRTOL);
+                    if (ckt->CKTnewtrunc)
+                        ckt->CKTlteTrtol = MAX(ckt->CKTlteTrtol, STARTUP_TRTOL);
                 }
 #if !defined SHARED_MODULE
                 /* no check on first time point */
@@ -897,10 +906,11 @@ resume:
                     CKTringCheck(ckt))
                     ckt->CKTorder = 1;
                 /* end of the start-up after uic (see the first time point) */
-                if (startup_trtol > 0.0 &&
+                if (startup &&
                     (newdelta >= startup_h || ckt->CKTtime >= ckt->CKTstep)) {
                     ckt->CKTtrtol = startup_trtol;
-                    startup_trtol = 0.0;
+                    ckt->CKTlteTrtol = startup_ltetrtol;
+                    startup = 0;
                 }
                 /* time point OK  - 630 */
                 ckt->CKTdelta = newdelta;
