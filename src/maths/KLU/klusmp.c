@@ -137,6 +137,7 @@ void SMPconvertCOOtoCSC (SMPmatrix *Matrix)
     if (Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ == 0) {
         /* Assign N and NZ */
         Matrix->SMPkluMatrix->KLUmatrixN = 0 ;
+        Matrix->SMPkluMatrix->KLUmatrixNfull = 0 ;
         Matrix->SMPkluMatrix->KLUmatrixNrhs = 0 ;
         Matrix->SMPkluMatrix->KLUmatrixNZ = 0 ;
 
@@ -204,15 +205,19 @@ void SMPconvertCOOtoCSC (SMPmatrix *Matrix)
 
     /* Look for columns with all structural zeroes, not numerical zeroes - Circuits Matrix are NxN, so checking for columns is sufficient */
     unsigned int n = MatrixCOO [Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ - 1].col + 1 ;
-//    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingOldToNew = (unsigned int *) malloc ((n + 1) * sizeof (unsigned int)) ;
-    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld = (unsigned int *) malloc ((n + 1) * sizeof (unsigned int)) ;
-    for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ ; i++) {
-        // Initialization
-//        Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingOldToNew [MatrixCOO [i].col] = MatrixCOO [i].col ;
-        Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [MatrixCOO [i].col] = MatrixCOO [i].col ;
+    Matrix->SMPkluMatrix->KLUmatrixNfull = n ;
+    /* NewToOld [k], k = 1 .. KLUmatrixN, is the circuit index (CKTrhs index, the
+     * column + 1) of the k-th non-empty column, the one KLU numbers k - 1 after
+     * the compaction below; the entries past KLUmatrixN stay 0.  It is built
+     * here from the sorted columns, so it does not depend on how many passes
+     * the compaction takes. */
+    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld = (unsigned int *) calloc (n + 2, sizeof (unsigned int)) ;
+    {
+        unsigned int k = 0 ;
+        for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ ; i++)
+            if (k == 0 || Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [k] != MatrixCOO [i].col + 1)
+                Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [++k] = MatrixCOO [i].col + 1 ;
     }
-//    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingOldToNew [n] = n ;
-    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [n] = n ;
 
     unsigned int search_index = 0 ;
     while (search_index < Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ - 1)
@@ -236,8 +241,6 @@ void SMPconvertCOOtoCSC (SMPmatrix *Matrix)
             for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixLinkedListNZ ; i++)
             {
                 if (MatrixCOO [i].col > (unsigned int)col_index) {
-//                    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingOldToNew [MatrixCOO [i].col] = MatrixCOO [i].col - col_diff + 1 ;
-                    Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [MatrixCOO [i].col - col_diff + 1] = MatrixCOO [i].col ;
                     MatrixCOO [i].col = MatrixCOO [i].col - col_diff + 1 ;
                 }
                 if (MatrixCOO [i].row > (unsigned int)col_index) {
@@ -893,8 +896,8 @@ SMPcaSolve (SMPmatrix *Matrix, double RHS[], double iRHS[], double Spare[], doub
     {
         for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixN ; i++)
         {
-            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] = RHS [i + 1] ;
-            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] = iRHS [i + 1] ;
+            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] = RHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] ;
+            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] = iRHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] ;
         }
 
         /* SMPcaSolve is the complex *adjoint* (transposed) solve -- the Sparse
@@ -908,8 +911,8 @@ SMPcaSolve (SMPmatrix *Matrix, double RHS[], double iRHS[], double Spare[], doub
 
         for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixN ; i++)
         {
-            RHS [i + 1] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] ;
-            iRHS [i + 1] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] ;
+            RHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] ;
+            iRHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] ;
         }
     } else {
         spSolveTransposed (Matrix->SPmatrix, RHS, RHS, iRHS, iRHS) ;
@@ -933,8 +936,8 @@ SMPcSolve (SMPmatrix *Matrix, double RHS[], double iRHS[], double Spare[], doubl
     {
         for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixN ; i++)
         {
-            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] = RHS [i + 1] ;
-            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] = iRHS [i + 1] ;
+            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] = RHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] ;
+            Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] = iRHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] ;
         }
 
         ret = klu_z_solve (Matrix->SMPkluMatrix->KLUmatrixSymbolic, Matrix->SMPkluMatrix->KLUmatrixNumeric, (int)Matrix->SMPkluMatrix->KLUmatrixN, 1,
@@ -942,8 +945,8 @@ SMPcSolve (SMPmatrix *Matrix, double RHS[], double iRHS[], double Spare[], doubl
 
         for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixN ; i++)
         {
-            RHS [i + 1] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] ;
-            iRHS [i + 1] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] ;
+            RHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i] ;
+            iRHS [Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld [i + 1]] = Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex [2 * i + 1] ;
         }
     } else {
         spSolve (Matrix->SPmatrix, RHS, RHS, iRHS, iRHS) ;
@@ -1003,7 +1006,8 @@ SMPsolve (SMPmatrix *Matrix, double RHS[], double Spare[])
             }
         }
 
-        for (i = 0 ; i < Matrix->SMPkluMatrix->KLUmatrixNrhs ; i++) {
+        /* the nodes whose column was dropped get 0, the others their solution */
+        for (i = 0 ; i <= Matrix->SMPkluMatrix->KLUmatrixNfull ; i++) {
             RHS [i] = 0 ;
         }
 
@@ -1075,6 +1079,10 @@ int
 SMPmatSize (SMPmatrix *Matrix)
 {
     if (Matrix->CKTkluMODE) {
+        /* The RHS and state vectors are indexed with the circuit node numbers,
+         * which include nodes whose empty column SMPpreOrder removed. */
+        if (Matrix->SMPkluMatrix->KLUmatrixNfull > Matrix->SMPkluMatrix->KLUmatrixN)
+            return (int)Matrix->SMPkluMatrix->KLUmatrixNfull ;
         return (int)Matrix->SMPkluMatrix->KLUmatrixN ;
     } else {
         return spGetSize (Matrix->SPmatrix, 1) ;
@@ -1107,6 +1115,7 @@ SMPnewMatrix (SMPmatrix *Matrix, int size)
         Matrix->SMPkluMatrix->KLUmatrixIntermediate = NULL ;
         Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex = NULL ;
         Matrix->SMPkluMatrix->KLUmatrixNZ = 0 ;
+        Matrix->SMPkluMatrix->KLUmatrixNfull = 0 ;
         Matrix->SMPkluMatrix->KLUmatrixBindStructCOO = NULL ;
 //        Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingOldToNew = NULL ;
         Matrix->SMPkluMatrix->KLUmatrixNodeCollapsingNewToOld = NULL ;
@@ -1155,6 +1164,7 @@ SMPnewMatrixKLUforCIDER (SMPmatrix *Matrix, int size, unsigned int KLUmatrixIsCo
         }
         Matrix->SMPkluMatrix->KLUmatrixIntermediateComplex = NULL ;
         Matrix->SMPkluMatrix->KLUmatrixNZ = 0 ;
+        Matrix->SMPkluMatrix->KLUmatrixNfull = 0 ;
         Matrix->SMPkluMatrix->KLUmatrixBindStructForCIDER = NULL ;
         Matrix->SMPkluMatrix->KLUmatrixValueComplexCOOforCIDER = NULL ;
 
