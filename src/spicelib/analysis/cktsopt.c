@@ -405,7 +405,7 @@ static IFparm OPTtbl[] = {
  { "ltevglobal", OPT_LTEVGLOBAL, IF_SET | IF_FLAG, "newtrunc: voltage tolerance relative to the largest |v| of the analysis" },
  { "regenlimit", OPT_REGENLIMIT, IF_SET | IF_FLAG, "Limit the time step on regenerating (growing) modes (with newtrunc)" },
  { "regenm", OPT_REGENM, IF_SET | IF_REAL, "Growth threshold of regenlimit (0: trapezoidal 3, gear 2)" },
- { "tranrobust", OPT_TRANROBUST, IF_SET | IF_FLAG, "Preset: method=gear, newtrunc, ltevglobal, regenlimit, ltetrtol=7" },
+ { "tranrobust", OPT_TRANROBUST, IF_SET | IF_FLAG, "Preset: method=gear, newtrunc, ltevglobal, regenlimit, ltetrtol=1" },
  { "trapring", OPT_TRAPRING, IF_SET | IF_INTEGER, "Damp trapezoidal ringing with a backward Euler step (1, default) or not (0)" }
 
 };

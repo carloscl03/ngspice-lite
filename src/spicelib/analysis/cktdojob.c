@@ -127,13 +127,16 @@ CKTdoJob(CKTcircuit* ckt, int reset, TSKtask* task)
        the actual local error, the trapezoidal one misses the error of fast
        switching events), voltage based truncation with the tolerance taken
        relative to the largest node voltage of the analysis, and the step
-       limit for regenerating modes. It overrides method and ltetrtol. */
+       limit for regenerating modes. It overrides method and ltetrtol.
+       ltetrtol is 1: the global reference already loosens the tolerance of
+       every node, a larger factor lets the error grow past the default
+       (trapezoidal) one, worst in resonant and oscillating circuits. */
     if (task->TSKtranRobust) {
         ckt->CKTintegrateMethod = GEAR;
         ckt->CKTnewtrunc = 1;
         ckt->CKTlteVglobal = 1;
         ckt->CKTregenLimit = 1;
-        ckt->CKTlteTrtol = 7;
+        ckt->CKTlteTrtol = 1;
     }
 
     fprintf(stdout, "Doing analysis at TEMP = %f and TNOM = %f\n\n",
