@@ -197,13 +197,7 @@ CKTsetOpt(CKTcircuit *ckt, JOB *anal, int opt, IFvalue *val)
         task->TSKlteTrtol = val->rValue;
         break;
     case OPT_NEWTRUNC:
-#ifdef PREDICTOR
         task->TSKnewtrunc = (val->iValue != 0);
-#else
-        task->TSKnewtrunc = 0;
-        fprintf(stderr, "Warning: Option 'newtrunc' ignored,\n"
-            "    compilation with preprocessor flag 'PREDICTOR' is required.\n");
-#endif
         break;
     case OPT_LTEVGLOBAL:
         task->TSKlteVglobal = (val->iValue != 0);
@@ -218,13 +212,7 @@ CKTsetOpt(CKTcircuit *ckt, JOB *anal, int opt, IFvalue *val)
         task->TSKtrapRing = val->iValue;
         break;
     case OPT_TRANROBUST:
-#ifdef PREDICTOR
         task->TSKtranRobust = (val->iValue != 0);
-#else
-        task->TSKtranRobust = 0;
-        fprintf(stderr, "Warning: Option 'tranrobust' ignored,\n"
-            "    compilation with preprocessor flag 'PREDICTOR' is required.\n");
-#endif
         break;
 /* gtri - begin - wbk - add new options */
 #ifdef XSPICE

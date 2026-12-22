@@ -125,8 +125,10 @@ NIcomCof(CKTcircuit *ckt)
         return(E_METHOD);
     }
 
-#ifdef PREDICTOR
-    /* ok, have the coefficients for corrector, now for the predictor */
+    /* ok, have the coefficients for corrector, now for the predictor
+       (only when it is used, see CKTusePred) */
+    if (!CKTusePred(ckt))
+        return(OK);
 
     switch(ckt->CKTintegrateMethod) {
 
@@ -199,6 +201,5 @@ NIcomCof(CKTcircuit *ckt)
          */
         break;
     }
-#endif /* PREDICTOR */
     return(OK);
 }

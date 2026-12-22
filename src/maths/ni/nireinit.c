@@ -22,9 +22,7 @@ int
 NIreinit( CKTcircuit *ckt)
 {
     int size;
-#ifdef PREDICTOR
     int i;
-#endif    
 
     size = SMPmatSize(ckt->CKTmatrix);
 
@@ -40,12 +38,11 @@ NIreinit( CKTcircuit *ckt)
     CKALLOC(CKTirhs,size+1,double);
     CKALLOC(CKTirhsOld,size+1,double);
     CKALLOC(CKTirhsSpare,size+1,double);
-#ifdef PREDICTOR
+    /* predictor, see CKTusePred */
     CKALLOC(CKTpred,size+1,double);
     for( i=0;i<8;i++) {
         CKALLOC(CKTsols[i],size+1,double);
     }
-#endif /* PREDICTOR */
     ckt->CKTniState = NISHOULDREORDER | NIACSHOULDREORDER | NIPZSHOULDREORDER;
     return(0);
 }

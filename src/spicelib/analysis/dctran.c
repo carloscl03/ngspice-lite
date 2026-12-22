@@ -693,9 +693,8 @@ resume:
         ckt->CKTtime += ckt->CKTdelta;
         ckt->CKTdeltaOld[0]=ckt->CKTdelta;
         NIcomCof(ckt);
-#ifdef PREDICTOR
-        error = NIpred(ckt);
-#endif /* PREDICTOR */
+        if (CKTusePred(ckt))
+            error = NIpred(ckt);
         save_mode = ckt->CKTmode;
         save_order = ckt->CKTorder;
 #ifdef XSPICE

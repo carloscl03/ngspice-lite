@@ -16,22 +16,24 @@ Author: 1985 Thomas L. Quarles
 #include "ngspice/sperror.h"
 #include "ngspice/smpdefs.h"
 
-#ifdef PREDICTOR
-
 int
 NIpred(CKTcircuit * ckt)
 {
-    int i;
+    int i, k;
     int size;
-    CKTnode *node;
+    double p;
 
     /* for our prediction, we have:
      *  ckt->CKTrhs[] is the current solution
      *  ckt->CKTsols[8][] is the set of previous solutions
      *
      * we want:
-     *  ckt->CKTpred[] = ckt->CKTrhs = prediction based on proper number of
+     *  ckt->CKTpred[] = prediction based on proper number of
      *      previous time steps.
+     *  With PREDICTOR defined it is also copied to ckt->CKTrhs[], the
+     *  starting point of the Newton iteration. Without it the predictor
+     *  is only the reference of the voltage based truncation (newtrunc)
+     *  and the starting point is left to the devices (see CKTusePred).
      */
 
 
@@ -47,70 +49,16 @@ NIpred(CKTcircuit * ckt)
      * the corrector. */
     case TRAPEZOIDAL:
     case GEAR:
-        node = ckt->CKTnodes;
-        switch (ckt->CKTorder) {
-
-        case 1:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] ;
-                node = node->next;
-            }
-            break;
-        case 2:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] +
-                    ckt->CKTagp[2] * ckt->CKTsols[2][i] ;
-                node = node->next;
-            }
-            break;
-        case 3:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] +
-                    ckt->CKTagp[2] * ckt->CKTsols[2][i] +
-                    ckt->CKTagp[3] * ckt->CKTsols[3][i] ;
-            }
-            break;
-        case 4:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] +
-                    ckt->CKTagp[2] * ckt->CKTsols[2][i] +
-                    ckt->CKTagp[3] * ckt->CKTsols[3][i] +
-                    ckt->CKTagp[4] * ckt->CKTsols[4][i] ;
-            }
-            break;
-        case 5:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] +
-                    ckt->CKTagp[2] * ckt->CKTsols[2][i] +
-                    ckt->CKTagp[3] * ckt->CKTsols[3][i] +
-                    ckt->CKTagp[4] * ckt->CKTsols[4][i] +
-                    ckt->CKTagp[5] * ckt->CKTsols[5][i] ;
-            }
-            break;
-        case 6:
-            for (i = 0; i <= size; i++) {
-                ckt->CKTpred[i] = ckt->CKTrhs[i] =
-                    ckt->CKTagp[0] * ckt->CKTsols[0][i] +
-                    ckt->CKTagp[1] * ckt->CKTsols[1][i] +
-                    ckt->CKTagp[2] * ckt->CKTsols[2][i] +
-                    ckt->CKTagp[3] * ckt->CKTsols[3][i] +
-                    ckt->CKTagp[4] * ckt->CKTsols[4][i] +
-                    ckt->CKTagp[5] * ckt->CKTsols[5][i] +
-                    ckt->CKTagp[6] * ckt->CKTsols[6][i] ;
-            }
-            break;
-        default:
+        if (ckt->CKTorder < 1 || ckt->CKTorder > 6)
             return(E_ORDER);
+        for (i = 0; i <= size; i++) {
+            p = 0;
+            for (k = 0; k <= ckt->CKTorder; k++)
+                p += ckt->CKTagp[k] * ckt->CKTsols[k][i];
+            ckt->CKTpred[i] = p;
+#ifdef PREDICTOR
+            ckt->CKTrhs[i] = p;
+#endif
         }
         break;
 
@@ -120,7 +68,3 @@ NIpred(CKTcircuit * ckt)
 
     return(OK);
 }
-
-#else
-int Dummy_Symbol;
-#endif /* PREDICTOR */

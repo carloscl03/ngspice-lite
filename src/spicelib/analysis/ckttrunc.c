@@ -198,7 +198,6 @@ CKTringCheck(CKTcircuit *ckt)
     return hit;
 }
 
-#ifdef PREDICTOR
 /* hlte: step proposed by the truncation error, returns the step limit */
 static double
 regen_limit(CKTcircuit *ckt, double hlte, int size)
@@ -292,7 +291,6 @@ regen_limit(CKTcircuit *ckt, double hlte, int size)
     }
     return MIN(hlte, hcap);
 }
-#endif
 
 //#define STEPDEBUG
 int
@@ -433,10 +431,8 @@ CKTtrunc(CKTcircuit *ckt, double *timeStep)
                    ckt->CKTrhs[i], ckt->CKTpred[i], tol, tmp);
 #endif
         }
-#ifdef PREDICTOR
         if (ckt->CKTregenLimit)
             timetemp = regen_limit(ckt, timetemp, size);
-#endif
         *timeStep = MIN(2 * *timeStep, timetemp);
         ckt->CKTstat->STATtranTruncTime += SPfrontEnd->IFseconds() - startTime;
         return(OK);

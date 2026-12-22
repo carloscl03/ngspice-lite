@@ -91,12 +91,10 @@ CKTdestroy(CKTcircuit *ckt)
     FREE(ckt->CKTirhsOld);
     FREE(ckt->CKTirhsSpare);
 
-#ifdef PREDICTOR
     if(ckt->CKTpred) FREE(ckt->CKTpred);
     for( i=0;i<8;i++) {
         if(ckt->CKTsols[i]) FREE(ckt->CKTsols[i]);
     }
-#endif
 
     CKTregenFree(ckt);
     CKTringFree(ckt);

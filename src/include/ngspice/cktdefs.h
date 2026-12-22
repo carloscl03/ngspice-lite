@@ -99,10 +99,8 @@ struct CKTcircuit {
     double CKTnomTemp;          /* Reference temperature 300.15 K set in cktinit.c */
     double CKTvt;               /* Thernmal voltage at CKTtemp */
     double CKTag[7];            /* the gear variable coefficient matrix */
-#ifdef PREDICTOR
     double CKTagp[7];           /* the gear predictor variable
                                    coefficient matrix */
-#endif /*PREDICTOR*/
     int CKTorder;               /* the integration method order */
     int CKTmaxOrder;            /* maximum integration method order */
     int CKTintegrateMethod;     /* the integration method to be used */
@@ -124,9 +122,7 @@ struct CKTcircuit {
     double *CKTirhsOld;         /* previous rhs value (imaginary)*/
     double *CKTirhsSpare;       /* spare rhs value (imaginary)*/
     double *CKTpred;            /* predicted solution vector */
-#ifdef PREDICTOR
     double *CKTsols[8];         /* previous 8 solutions */
-#endif /* PREDICTOR */
 
     double *CKTrhsOp;           /* opearating point values */
     double *CKTsenRhs;          /* current sensitivity rhs values */
@@ -526,8 +522,17 @@ extern int NIspSolve(CKTcircuit*);
 }
 #endif
 
-#ifdef PREDICTOR
 extern int NIpred(CKTcircuit *ckt);
+
+/* The predictor (CKTagp, CKTsols, CKTpred) is kept up to date when the
+   build defines PREDICTOR, where it is also the starting point of the
+   Newton iteration of every time point, and otherwise only at run time
+   for the voltage based truncation (newtrunc), as its reference: the
+   devices keep their own extrapolation of the branch voltages. */
+#ifdef PREDICTOR
+#define CKTusePred(ckt) 1
+#else
+#define CKTusePred(ckt) ((ckt)->CKTnewtrunc)
 #endif
 
 extern IFfrontEnd *SPfrontEnd;

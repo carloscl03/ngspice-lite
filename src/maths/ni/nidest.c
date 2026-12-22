@@ -35,10 +35,8 @@ NIdestroy(CKTcircuit *ckt)
         SENdestroy(ckt->CKTsenInfo);
     }
 #endif
-#ifdef PREDICTOR
     if(ckt->CKTpred) FREE(ckt->CKTpred);
     for(int i=0;i<8;i++) {
         if(ckt->CKTsols[i]) FREE(ckt->CKTsols[i]);
     }
-#endif
 }
