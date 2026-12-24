@@ -207,7 +207,7 @@ regen_limit(CKTcircuit *ckt, double hlte, int size)
     double t = ckt->CKTtime;
     double floor = ckt->CKTlteAbstol;
     double M, hcap = HUGE;
-    CKTnode *node;
+    const char *volt;
     int i;
 
     if (ckt->CKTtruncOrderTest || !ckt->CKTsols[0] || !ckt->CKTsols[1] || !ckt->CKTsols[2])
@@ -247,11 +247,10 @@ regen_limit(CKTcircuit *ckt, double hlte, int size)
         int bi = 0;
         M = ckt->CKTregenM > 0 ? ckt->CKTregenM :
             (ckt->CKTintegrateMethod == GEAR ? 2 : 3);
-        node = ckt->CKTnodes;
+        volt = NIvoltNodes(ckt);
         for (i = 1; i <= size; i++) {
             double dn, dp, dpp, rho, x;
-            node = node->next;
-            if (node->type != SP_VOLTAGE)
+            if (!volt[i])
                 continue;
             dn = ckt->CKTrhs[i] - ckt->CKTsols[0][i];
             dp = ckt->CKTsols[0][i] - ckt->CKTsols[1][i];
@@ -354,9 +353,12 @@ CKTtrunc(CKTcircuit *ckt, double *timeStep)
          * trtol * tol is h0 * (trtol * tol / lte)^(1/(k+1)).
          * The trapezoidal expression assumes xmu = 0.5. */
         int i, k;
-        CKTnode* node;
+        const char *volt;
+        const double *cor, *pred;
         double timetemp;
         double tmp;
+        double worst;
+        double vmax;
         double diff;
         double tol;
         double frac;
@@ -398,38 +400,43 @@ CKTtrunc(CKTcircuit *ckt, double *timeStep)
            node voltage of the analysis instead of the node's own value, so
            nodes resting near 0 V (bodies, internal nodes) do not get a
            tolerance of a few microvolts. */
+        volt = NIvoltNodes(ckt);
+        cor = ckt->CKTrhs;
+        pred = ckt->CKTpred;
+        vmax = 0;
         if (ckt->CKTlteVglobal) {
-            node = ckt->CKTnodes;
-            for (i = 1; i <= size; i++) {
-                node = node->next;
-                if (node->type == SP_VOLTAGE && fabs(ckt->CKTrhs[i]) > ckt->CKTlteVmax)
-                    ckt->CKTlteVmax = fabs(ckt->CKTrhs[i]);
-            }
+            vmax = ckt->CKTlteVmax;
+            for (i = 1; i <= size; i++)
+                if (volt[i] && fabs(cor[i]) > vmax)
+                    vmax = fabs(cor[i]);
+            ckt->CKTlteVmax = vmax;
         }
-        node = ckt->CKTnodes;
+        /* the node with the smallest trtol * tol / lte sets the step; the
+           root is taken once, for that node */
+        worst = HUGE;
         for (i = 1; i <= size; i++) {
-            node = node->next;
-            if (node->type != SP_VOLTAGE)
+            if (!volt[i])
                 continue;
-            diff = ckt->CKTrhs[i] - ckt->CKTpred[i];
+            diff = cor[i] - pred[i];
             if (diff == 0)
                 continue;
-            tol = MAX(fabs(ckt->CKTrhs[i]), fabs(ckt->CKTpred[i]));
-            if (ckt->CKTlteVglobal)
-                tol = MAX(tol, ckt->CKTlteVmax);
+            tol = MAX(fabs(cor[i]), fabs(pred[i]));
+            tol = MAX(tol, vmax);
             tol = tol * ckt->CKTlteReltol + ckt->CKTlteAbstol;
             tmp = ckt->CKTlteTrtol * tol / (frac * fabs(diff));
-            switch (k) {
-            case 1:  tmp = sqrt(tmp); break;
-            case 2:  tmp = cbrt(tmp); break;
-            default: tmp = pow(tmp, 1.0 / (k + 1)); break;
-            }
-            tmp *= ckt->CKTdeltaOld[0];
-            timetemp = MIN(timetemp, tmp);
+            worst = MIN(worst, tmp);
 #ifdef STEPDEBUG
-            printf("%s: cor=%g, pred=%g, tol=%g, h->%g\n", node->name,
-                   ckt->CKTrhs[i], ckt->CKTpred[i], tol, tmp);
+            printf("%s: cor=%g, pred=%g, tol=%g, tol/lte=%g\n", CKTnodName(ckt, i),
+                   cor[i], pred[i], tol, tmp);
 #endif
+        }
+        if (worst < HUGE) {
+            switch (k) {
+            case 1:  tmp = sqrt(worst); break;
+            case 2:  tmp = cbrt(worst); break;
+            default: tmp = pow(worst, 1.0 / (k + 1)); break;
+            }
+            timetemp = MIN(timetemp, tmp * ckt->CKTdeltaOld[0]);
         }
         if (ckt->CKTregenLimit)
             timetemp = regen_limit(ckt, timetemp, size);

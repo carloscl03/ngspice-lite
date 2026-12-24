@@ -17,31 +17,15 @@ Author: 1985 Thomas L. Quarles
 extern bool ft_ngdebug;
 
 
-int
-NIconvTest(CKTcircuit *ckt)
+/* fork-lite: 1 for the equations that are node voltages, as a flat array;
+   walking the node list costs about one cache miss per equation, more than
+   the loops over the solution that need the type */
+const char *
+NIvoltNodes(CKTcircuit *ckt)
 {
-    int i; /* generic loop variable */
-    int size;  /* size of the matrix */
-    CKTnode *node; /* current matrix entry */
-    double old;
-    double new;
-    double tol;
-    const char *volt;
-    const double *rhs, *rhsOld;
-    static int nancount = 0;
+    int i, size = SMPmatSize(ckt->CKTmatrix);
+    CKTnode *node = ckt->CKTnodes;
 
-    node = ckt->CKTnodes;
-    size = SMPmatSize(ckt->CKTmatrix);
-#ifdef STEPDEBUG
-    for (i=1;i<=size;i++) {
-        new =  ckt->CKTrhs [i] ;
-        old =  ckt->CKTrhsOld [i] ;
-        printf("chk for convergence:   %s    new: %g    old: %g\n",CKTnodName(ckt,i),new,old);
-    }
-#endif /* STEPDEBUG */
-    /* fork-lite: the node type of every equation is cached in a flat array;
-       walking the node list on every call cost about one cache miss per
-       equation, more than the test itself */
     if (!ckt->CKTconvVolt || ckt->CKTconvVoltSize != size) {
         FREE(ckt->CKTconvVolt);
         ckt->CKTconvVolt = TMALLOC(char, size + 1);
@@ -51,7 +35,30 @@ NIconvTest(CKTcircuit *ckt)
         }
         ckt->CKTconvVoltSize = size;
     }
-    volt = ckt->CKTconvVolt;
+    return ckt->CKTconvVolt;
+}
+
+int
+NIconvTest(CKTcircuit *ckt)
+{
+    int i; /* generic loop variable */
+    int size;  /* size of the matrix */
+    double old;
+    double new;
+    double tol;
+    const char *volt;
+    const double *rhs, *rhsOld;
+    static int nancount = 0;
+
+    size = SMPmatSize(ckt->CKTmatrix);
+#ifdef STEPDEBUG
+    for (i=1;i<=size;i++) {
+        new =  ckt->CKTrhs [i] ;
+        old =  ckt->CKTrhsOld [i] ;
+        printf("chk for convergence:   %s    new: %g    old: %g\n",CKTnodName(ckt,i),new,old);
+    }
+#endif /* STEPDEBUG */
+    volt = NIvoltNodes(ckt);
     rhs = ckt->CKTrhs;
     rhsOld = ckt->CKTrhsOld;
     for (i=1;i<=size;i++) {
