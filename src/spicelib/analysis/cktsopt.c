@@ -335,7 +335,7 @@ static IFparm OPTtbl[] = {
  { "minbreak", OPT_MINBREAK,IF_SET|IF_REAL,"Minimum time between breakpoints" },
  { "defad", OPT_DEFAD,IF_SET|IF_REAL,"Default MOSfet area of drain" },
  { "defas", OPT_DEFAS,IF_SET|IF_REAL,"Default MOSfet area of source" },
- { "bypass",OPT_BYPASS,IF_SET|IF_INTEGER,"Allow bypass of unchanging elements (2: charge consistent latency, BSIM4.5)"},
+ { "bypass",OPT_BYPASS,IF_SET|IF_INTEGER,"Allow bypass of unchanging elements (2, the default: charge consistent latency, BSIM4.5)"},
  { "bypvtol", OPT_BYPVTOL, IF_SET | IF_REAL, "bypass=2: largest voltage move of a latent device (default: from reltol)" },
  { "totiter", OPT_ITERS, IF_ASK|IF_INTEGER,"Total iterations" },
  { "traniter", OPT_TRANIT, IF_ASK|IF_INTEGER ,"Transient iterations"},

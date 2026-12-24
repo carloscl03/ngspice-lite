@@ -113,7 +113,7 @@ CKTnewTask(CKTcircuit *ckt, TSKtask **taskPtr, IFuid taskName, TSKtask **defPtr)
         tsk->TSKregenM          = 0;
         tsk->TSKtranRobust      = 0;
         tsk->TSKtrapRing        = 1;
-        tsk->TSKlatent          = 0;
+        tsk->TSKlatent          = 1;
         tsk->TSKlatVtol         = 0;
         tsk->TSKtrtol           = 1.;
         tsk->TSKbypass          = 0;
