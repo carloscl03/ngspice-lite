@@ -547,6 +547,7 @@ typedef struct sBSIM4v5instance
     double *BSIM4v5SgpPtrRed;
 #ifdef USE_OMP
     struct BSIM4v5StampVals BSIM4v5sv;   /* staged stamp values, serial path */
+    int BSIM4v5latQuery;        /* its operating values are read during the transient: never latent */
 #endif
 
 #define BSIM4v5vbd BSIM4v5states+ 0

@@ -17,6 +17,9 @@
 #include "ngspice/cktdefs.h"
 #include "ngspice/devdefs.h"
 #include "bsim4v5def.h"
+#ifdef USE_OMP
+#include "b4v5lat.h"
+#endif
 #include "ngspice/sperror.h"
 #include "ngspice/suffix.h"
 
@@ -31,6 +34,10 @@ IFvalue *select)
 BSIM4v5instance *here = (BSIM4v5instance*)inst;
 
     NG_IGNORE(select);
+
+#ifdef USE_OMP
+    BSIM4v5LatQuery(here, ckt);
+#endif
 
     switch(which) 
     {   case BSIM4v5_L:

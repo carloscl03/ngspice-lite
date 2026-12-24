@@ -75,7 +75,7 @@ ni_unchanged(CKTcircuit *ckt)
 static int
 lat_check_due(CKTcircuit *ckt, int iterno)
 {
-    return ckt->CKTlatent && ckt->CKTkluMODE && (ckt->CKTmode & MODETRAN) &&
+    return ckt->CKTlatSkip > 0 && ckt->CKTkluMODE && (ckt->CKTmode & MODETRAN) &&
         (iterno > 3 || ++ckt->CKTlatSolves % LAT_CHECK == 0);
 }
 #endif
@@ -137,7 +137,7 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
 #endif
         {
 
-            ckt->CKTlatFull = 0;
+            ckt->CKTlatFull = ckt->CKTlatSkip = 0;
             error = CKTload(ckt);
             /* printf("loaded, noncon is %d\n", ckt->CKTnoncon); */
             /* fflush(stdout); */
@@ -154,7 +154,7 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
             /* printf("after loading, before solving\n"); */
             /* CKTdump(ckt); */
 
-            if (ckt->CKTlatent && ckt->CKTlatFull == 0 && iterno > 1 &&
+            if (ckt->CKTlatSkip > 0 && ckt->CKTlatFull == 0 && iterno > 1 &&
                 ckt->CKTnoncon == 0 &&
                 (ckt->CKTmode & MODETRAN) && (ckt->CKTmode & MODEINITFLOAT) &&
                 !(ckt->CKTniState & NISHOULDREORDER) && ni_unchanged(ckt))
@@ -229,7 +229,7 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
                     ckt->CKTmatrix->SMPkluMatrix->KLUloadDiagGmin = 1 ;
                     /* latent devices leave most of the matrix as it was */
                     ckt->CKTmatrix->SMPkluMatrix->KLUmatrixCommon->partial =
-                        ckt->CKTlatent && (ckt->CKTmode & MODETRAN) ;
+                        ckt->CKTlatSkip > 0 && (ckt->CKTmode & MODETRAN) ;
                 }
 #endif
 

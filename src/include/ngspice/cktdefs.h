@@ -237,6 +237,7 @@ struct CKTcircuit {
     int CKTlatent;              /* bypass=2: quiet devices are represented by their linearisation */
     double CKTlatVtol;          /* bypvtol: largest voltage move of a latent device */
     long CKTlatFull;            /* device evaluations of the current load that were not latent */
+    long CKTlatSkip;            /* devices of the current load stamped with their linearisation */
     double *CKTlatWork;         /* work vectors of the residual tests in NIiter */
     int CKTlatWorkSize;
     unsigned CKTlatSolves;      /* solves, to check one in a while */

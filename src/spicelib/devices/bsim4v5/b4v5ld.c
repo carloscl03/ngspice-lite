@@ -85,6 +85,8 @@ CKTcircuit *ckt)
     int error = 0;
     BSIM4v5instance **InstArray;
     InstArray = model->BSIM4v5InstanceArray;
+    if (!(ckt->CKTmode & MODETRAN))
+        BSIM4v5LatForget(InstArray, model->BSIM4v5InstCount);
 
     /* fork-lite: fused evaluation + stamping per thread range, in
        cache-sized chunks (see BSIM4v5FusedLoad) */
@@ -5711,9 +5713,12 @@ BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArr
         BSIM4v5LatPrepare(InstArray, n);
     ngpool_run_chunk(T, BSIM4v5FuseItem, &job, 1);
     if (job.latent) {
+        long full = 0;
         int t;
         for (t = 0; t < T; t++)
-            ckt->CKTlatFull += job.full[t];
+            full += job.full[t];
+        ckt->CKTlatFull += full;
+        ckt->CKTlatSkip += n - full;
     }
     /* reduce the shared entries and the private RHS copies: each pool
        thread owns a range of entries / RHS rows, so no two threads add
@@ -5735,6 +5740,7 @@ BSIM4v5LatSerial(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArr
     BSIM4v5LatPrepare(InstArray, n);
     err = BSIM4v5LatRange(InstArray, 0, n, ckt, ckt->CKTrhs, &full);
     ckt->CKTlatFull += full;
+    ckt->CKTlatSkip += n - full;
     return err;
 }
 #endif /* USE_OMP */

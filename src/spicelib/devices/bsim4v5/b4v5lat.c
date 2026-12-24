@@ -13,7 +13,9 @@
  * As long as no controlling voltage is further than bypvtol from v0, that
  * model replaces the evaluation.  The device equations are exponentials with
  * the thermal voltage as their steepest scale, so the relative error of a
- * current is about (dv / vt)^2 / 2: below 1e-5 for the default 0.1 mV.
+ * current is about (dv / vt)^2 / 2: below 1e-5 for the 0.1 mV of
+ * the default reltol.  bypvtol goes with the square root of reltol, so that
+ * a tighter tolerance reduces this error too.
  *
  * Differences with the classic bypass (bypass=1), which keeps the values of
  * the last evaluation while the voltages move less than reltol * v + vntol:
@@ -168,6 +170,8 @@ static struct {
     struct BSIM4v5Lat *a;
     int n;
     BSIM4v5instance **key;
+    int query;                  /* devices marked since the last load */
+    int marked;                 /* some device is marked */
 } lat;
 
 /* the matrix pointers changed: forget everything */
@@ -194,8 +198,19 @@ BSIM4v5LatReset(void)
 void
 BSIM4v5LatPrepare(BSIM4v5instance **inst, int n)
 {
-    if (lat.key == inst && lat.n == n)
+    int i;
+
+    if (lat.key == inst && lat.n == n) {
+        if (lat.query)
+            for (i = 0; i < n; i++)
+                if (inst[i]->BSIM4v5latQuery) {
+                    lat.a[i].state = -1;
+                    lat.a[i].ok = 0;
+                }
+        lat.query = 0;
         return;
+    }
+    lat.query = 0;
     if (lat.n != n) {
         FREE(lat.a);
         lat.a = TMALLOC(struct BSIM4v5Lat, n);
@@ -203,6 +218,32 @@ BSIM4v5LatPrepare(BSIM4v5instance **inst, int n)
     } else
         memset(lat.a, 0, (size_t) n * sizeof(struct BSIM4v5Lat));
     lat.key = inst;
+}
+
+/* Called when an operating value of the device is read, by a saved @m1[id]
+   for example.  Those values are the ones of the last evaluation: a latent
+   device would show them frozen between evaluations.  From here on the device
+   is evaluated in every iteration of the transient. */
+void
+BSIM4v5LatQuery(BSIM4v5instance *here, const CKTcircuit *ckt)
+{
+    if (here->BSIM4v5latQuery || !(ckt->CKTmode & MODETRAN))
+        return;
+    here->BSIM4v5latQuery = 1;
+    lat.query = lat.marked = 1;
+}
+
+/* a new analysis: forget which devices were read in the last one */
+void
+BSIM4v5LatForget(BSIM4v5instance **inst, int n)
+{
+    int i;
+    if (!lat.marked)
+        return;
+    for (i = 0; i < n; i++)
+        inst[i]->BSIM4v5latQuery = 0;
+    lat.query = lat.marked = 0;
+    lat.key = NULL;
 }
 
 static int
@@ -226,7 +267,8 @@ lat_classify(BSIM4v5instance *here, struct BSIM4v5Lat *L)
     int k, j;
 
     L->state = -1;
-    if (here->BSIM4v5trnqsMod || here->BSIM4v5rgateMod < 0 || here->BSIM4v5rgateMod > 2)
+    if (here->BSIM4v5latQuery || here->BSIM4v5trnqsMod ||
+        here->BSIM4v5rgateMod < 0 || here->BSIM4v5rgateMod > 2)
         return;
     L->n = 0;
     for (k = 0; k < LAT_NMAP; k++) {
