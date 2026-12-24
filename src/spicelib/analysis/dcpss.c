@@ -59,9 +59,8 @@ static int
 DFT(long int, int, double *, double *, double *, double, double *, double *, double *, double *, double *);
 
 
-int
-DCpss(CKTcircuit *ckt,
-       int restart)   /* forced restart flag */
+static int
+pss_run(CKTcircuit *ckt, int restart)   /* forced restart flag */
 {
     PSSan *job = (PSSan *) ckt->CKTcurJob;
 
@@ -1411,6 +1410,21 @@ resume:
 #endif
     }
     /* NOTREACHED */
+}
+
+/* The shooting method compares states one period apart that are almost equal,
+ * so every device has to be evaluated: no latency here. */
+int
+DCpss(CKTcircuit *ckt, int restart)
+{
+    int latent = ckt->CKTlatent;
+    int error;
+
+    ckt->CKTlatent = 0;
+    error = pss_run(ckt, restart);
+    ckt->CKTlatent = latent;
+
+    return error;
 }
 
 static int
