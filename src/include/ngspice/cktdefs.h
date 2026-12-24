@@ -234,6 +234,12 @@ struct CKTcircuit {
     int CKTtruncOrderTest;      /* set by DCtran while CKTtrunc only tests an order raise */
     struct CKTregen *CKTregen;  /* state of the regeneration limit */
     int CKTtrapRing;            /* damp trapezoidal ringing with a backward Euler step */
+    int CKTlatent;              /* bypass=2: quiet devices are represented by their linearisation */
+    double CKTlatVtol;          /* bypvtol: largest voltage move of a latent device */
+    long CKTlatFull;            /* device evaluations of the current load that were not latent */
+    double *CKTlatWork;         /* work vectors of the residual tests in NIiter */
+    int CKTlatWorkSize;
+    unsigned CKTlatSolves;      /* solves, to check one in a while */
     struct CKTring *CKTring;    /* state of the ringing detector */
     double CKTgmin;             /* .options GMIN */
     double CKTgshunt;           /* .options RSHUNT */
@@ -500,13 +506,13 @@ extern int NsetParm(CKTcircuit *, JOB *, int, IFvalue *);
 extern int NIacIter(CKTcircuit *);
 extern int NIcomCof(CKTcircuit *);
 extern int NIconvTest(CKTcircuit *);
+extern const char *NIvoltNodes(CKTcircuit *);
 extern void NIdestroy(CKTcircuit *);
 extern int NIinit(CKTcircuit  *);
 extern int NIintegrate(CKTcircuit *, double *, double *, double , int);
 extern int NIiter(CKTcircuit * , int);
 extern int NItranIter(CKTcircuit * , int);
 extern void NIresetwarnmsg(void);
-extern const char *NIvoltNodes(CKTcircuit *);
 extern int NIpzMuller(PZtrial **, PZtrial *);
 extern int NIpzComplex(PZtrial **, PZtrial *);
 extern int NIpzSym(PZtrial **, PZtrial *);

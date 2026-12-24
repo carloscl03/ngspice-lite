@@ -11,6 +11,8 @@ libbsim4v5_la_SOURCES =	\
 	b4v5geo.c	\
 	b4v5getic.c	\
 	b4v5ld.c	\
+	b4v5lat.c	\
+	b4v5lat.h	\
 	b4v5mask.c	\
 	b4v5mdel.c	\
 	b4v5mpar.c	\

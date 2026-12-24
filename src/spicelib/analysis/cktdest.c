@@ -98,6 +98,7 @@ CKTdestroy(CKTcircuit *ckt)
 
     CKTregenFree(ckt);
     CKTringFree(ckt);
+    FREE(ckt->CKTlatWork);
     FREE(ckt->CKTstat->STATdevNum);
     FREE(ckt->CKTstat->devCounts);
     FREE(ckt->CKTstat->devTimes);

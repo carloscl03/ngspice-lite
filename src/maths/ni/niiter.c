@@ -24,6 +24,62 @@ Modified: 2001 AlansFixes
 /* Limit the number of 'singular matrix' warnings */
 static int msgcount = 0;
 
+/* fork-lite: with latent devices (.options bypass=2, see b4v5lat.c) most
+ * second iterations find every transistor within reach of the linear model
+ * it was stamped with in the first one.  If nothing else changed either, the
+ * system is the one just solved, and the iterate CKTrhsOld is its solution:
+ * the step has converged without factoring the matrix again.  The test is on
+ * the loaded system itself, so it holds for any other device.  The absolute
+ * part covers nodes that only carry leakage, where rounding is large next to
+ * the terms of the equation. */
+#define LAT_RESTOL 1e-11
+#define LAT_RESABS 1e-12
+
+static double *
+lat_work(CKTcircuit *ckt, int size)
+{
+    if (size > ckt->CKTlatWorkSize) {
+        FREE(ckt->CKTlatWork);
+        ckt->CKTlatWork = TMALLOC(double, 3 * (size + 1));
+        ckt->CKTlatWorkSize = size;
+    }
+    return ckt->CKTlatWork;
+}
+
+static int
+ni_unchanged(CKTcircuit *ckt)
+{
+    int size = SMPmatSize(ckt->CKTmatrix);
+    double *work = lat_work(ckt, size);
+
+    if (!SMPunchanged(ckt->CKTmatrix, ckt->CKTrhsOld, ckt->CKTrhs,
+                      ckt->CKTdiagGmin, LAT_RESTOL,
+                      MIN(ckt->CKTabstol, LAT_RESABS), work))
+        return 0;
+    memcpy(ckt->CKTrhs, ckt->CKTrhsOld, (size_t) (size + 1) * sizeof(double));
+    return 1;
+}
+
+#ifdef KLU
+/* fork-lite: a refactorisation keeps the pivots of the last factorisation.
+ * When the matrix has moved far from the one they were chosen for (a circuit
+ * that powers up), they can lose all accuracy without any of them being
+ * zero.  Newton then wanders until the iteration limit, and the caller's
+ * retry starts with new pivots; with latent devices the wrong solutions can
+ * also repeat and pass for a converged point.  So the solution is checked
+ * against the system in the iterations beyond the third and in one of every
+ * LAT_CHECK others, and new pivots are chosen when it does not satisfy it. */
+#define LAT_CHECK 64
+#define LAT_PIVTOL 1e-9
+
+static int
+lat_check_due(CKTcircuit *ckt, int iterno)
+{
+    return ckt->CKTlatent && ckt->CKTkluMODE && (ckt->CKTmode & MODETRAN) &&
+        (iterno > 3 || ++ckt->CKTlatSolves % LAT_CHECK == 0);
+}
+#endif
+
 /* Newton iteration with exactly maxIter iterations allowed.
  * Return value is non-zero for convergence failure. */
 
@@ -35,6 +91,10 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
 
     int iterno = 0;
     int ipass = 0;
+#ifdef KLU
+    double *latb = NULL;    /* right hand side kept to check the solution */
+    int newpiv;             /* the pivots were chosen in this iteration */
+#endif
 
     if ((ckt->CKTmode & MODETRANOP) && (ckt->CKTmode & MODEUIC)) {
         SWAP(double *, ckt->CKTrhs, ckt->CKTrhsOld);
@@ -77,6 +137,7 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
 #endif
         {
 
+            ckt->CKTlatFull = 0;
             error = CKTload(ckt);
             /* printf("loaded, noncon is %d\n", ckt->CKTnoncon); */
             /* fflush(stdout); */
@@ -92,6 +153,17 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
 
             /* printf("after loading, before solving\n"); */
             /* CKTdump(ckt); */
+
+            if (ckt->CKTlatent && ckt->CKTlatFull == 0 && iterno > 1 &&
+                ckt->CKTnoncon == 0 &&
+                (ckt->CKTmode & MODETRAN) && (ckt->CKTmode & MODEINITFLOAT) &&
+                !(ckt->CKTniState & NISHOULDREORDER) && ni_unchanged(ckt))
+            {
+                ckt->CKTcurConvFails = 0;
+                ckt->CKTstat->STATnumIter += iterno;
+                FREE(OldCKTstate0);
+                return(OK);
+            }
 
             if (!(ckt->CKTniState & NIDIDPREORDER)) {
                 error = SMPpreOrder(ckt->CKTmatrix);
@@ -112,6 +184,9 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
                 ckt->CKTniState |= NISHOULDREORDER;
             }
 
+#ifdef KLU
+            newpiv = (ckt->CKTniState & NISHOULDREORDER) != 0;
+#endif
             if (ckt->CKTniState & NISHOULDREORDER) {
                 startTime = SPfrontEnd->IFseconds();
 
@@ -152,6 +227,9 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
 #ifdef KLU
                 if (ckt->CKTkluMODE) {
                     ckt->CKTmatrix->SMPkluMatrix->KLUloadDiagGmin = 1 ;
+                    /* latent devices leave most of the matrix as it was */
+                    ckt->CKTmatrix->SMPkluMatrix->KLUmatrixCommon->partial =
+                        ckt->CKTlatent && (ckt->CKTmode & MODETRAN) ;
                 }
 #endif
 
@@ -258,7 +336,23 @@ ni_iterate(CKTcircuit *ckt, int maxIter)
             }
 
             startTime = SPfrontEnd->IFseconds();
+#ifdef KLU
+            latb = NULL;
+            if (!newpiv && lat_check_due(ckt, iterno)) {
+                int size = SMPmatSize(ckt->CKTmatrix);
+                latb = lat_work(ckt, size) + 2 * (size + 1);
+                memcpy(latb, ckt->CKTrhs, (size_t) (size + 1) * sizeof(double));
+            }
+#endif
             SMPsolve(ckt->CKTmatrix, ckt->CKTrhs, ckt->CKTrhsSpare);
+#ifdef KLU
+            /* the matrix already includes the diagonal gmin */
+            if (latb && !SMPunchanged(ckt->CKTmatrix, ckt->CKTrhs, latb, 0.0,
+                                      LAT_PIVTOL, LAT_RESABS, ckt->CKTlatWork)) {
+                ckt->CKTniState |= NISHOULDREORDER;
+                ckt->CKTnoncon = 1;     /* solve again with new pivots */
+            }
+#endif
             ckt->CKTstat->STATsolveTime +=
                 SPfrontEnd->IFseconds() - startTime;
 #ifdef STEPDEBUG

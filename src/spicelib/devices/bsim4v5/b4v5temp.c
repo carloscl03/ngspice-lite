@@ -21,6 +21,7 @@
 #include "ngspice/const.h"
 #include "ngspice/sperror.h"
 #include "ngspice/suffix.h"
+#include "b4v5lat.h"
 
 #define Kb 1.3806226e-23
 #define KboQ 8.617087e-5
@@ -1830,5 +1831,6 @@ int Size_Not_Found, i;
               }
          } /* End instance */
     }
+    BSIM4v5LatReset();
     return(OK);
 }

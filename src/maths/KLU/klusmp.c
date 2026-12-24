@@ -2013,6 +2013,84 @@ SMPconstMult (SMPmatrix *Matrix, double constant)
     }
 }
 
+static int
+unchanged_sparse (MatrixPtr Matrix, const double *x, const double *b, double Gmin,
+                  double reltol, double abstol, double *Work)
+{
+    int I, n = Matrix->Size ;
+    double *r = Work, *s = Work + n + 1 ;
+    ElementPtr p ;
+
+    for (I = 1 ; I <= n ; I++) {
+        r [I] = b [Matrix->IntToExtRowMap [I]] ;
+        s [I] = fabs (r [I]) ;
+    }
+    for (I = 1 ; I <= n ; I++) {
+        double xi = x [Matrix->IntToExtColMap [I]] ;
+        if (xi == 0.0)
+            continue ;
+        for (p = Matrix->FirstInCol [I] ; p ; p = p->NextInCol) {
+            double t = p->Real * xi ;
+            r [p->Row] -= t ;
+            s [p->Row] += fabs (t) ;
+        }
+        if (Gmin != 0.0 && Matrix->Diag [I])
+            r [I] -= Gmin * xi ;
+    }
+    for (I = 1 ; I <= n ; I++)
+        if (!(fabs (r [I]) <= reltol * s [I] + abstol))     /* a NaN fails */
+            return 0 ;
+    return 1 ;
+}
+
+/* fork-lite: SMPunchanged(): 1 if x still solves the system just loaded.
+ *
+ * Tests |b - (A + Gmin I) x| <= reltol (|A| |x| + |b|) + abstol row by row,
+ * before the matrix is factored.  A Newton iteration in which no device
+ * changed its linear model loads the system it has just solved: the residual
+ * is only rounding, and factoring and solving would return x again.  Work
+ * holds 2 (size + 1) values.
+ */
+int
+SMPunchanged (SMPmatrix *Matrix, const double *x, const double *b, double Gmin,
+              double reltol, double abstol, double *Work)
+{
+    if (Matrix->CKTkluMODE)
+    {
+        KLUmatrix *K = Matrix->SMPkluMatrix ;
+        const int *Ap = K->KLUmatrixAp, *Ai = K->KLUmatrixAi ;
+        const double *Ax = K->KLUmatrixAx ;
+        const unsigned int *old = K->KLUmatrixNodeCollapsingNewToOld ;
+        unsigned int i, n = K->KLUmatrixN ;
+        double *r = Work, *s = Work + n ;
+        int p ;
+
+        if (n == 0)
+            return 0 ;
+        for (i = 0 ; i < n ; i++) {
+            r [i] = b [old [i + 1]] ;
+            s [i] = fabs (r [i]) ;
+        }
+        for (i = 0 ; i < n ; i++) {
+            double xi = x [old [i + 1]] ;
+            if (xi == 0.0)
+                continue ;
+            for (p = Ap [i] ; p < Ap [i + 1] ; p++) {
+                double t = Ax [p] * xi ;
+                r [Ai [p]] -= t ;
+                s [Ai [p]] += fabs (t) ;
+            }
+            if (Gmin != 0.0 && K->KLUmatrixDiag [i])
+                r [i] -= Gmin * xi ;
+        }
+        for (i = 0 ; i < n ; i++)
+            if (!(fabs (r [i]) <= reltol * s [i] + abstol))         /* a NaN fails */
+                return 0 ;
+        return 1 ;
+    }
+    return unchanged_sparse (Matrix->SPmatrix, x, b, Gmin, reltol, abstol, Work) ;
+}
+
 /*
  * SMPmultiply()
  */

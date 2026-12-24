@@ -2023,6 +2023,7 @@ lib /machine:x64 /def:..\..\fftw-3.3-dll64\libfftw3-3.def /out:$(IntDir)libfftw3
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5cvtest.c" />
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5geo.c" />
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5getic.c" />
+    <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5lat.c" />
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5ld.c" />
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5mask.c" />
     <ClCompile Include="..\src\spicelib\devices\bsim4v5\b4v5mdel.c" />

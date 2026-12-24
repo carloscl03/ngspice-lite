@@ -94,7 +94,13 @@ CKTop (CKTcircuit *ckt, long int firstmode, long int continuemode,
     /* If command 'optran' is not given, the function
        returns immediately with the previous 'converged' */
     int prevconverged = converged;
+    /* fork-lite: no latent devices (.options bypass=2) here, so that they do
+       not change the operating point: a latch that powers up can fall to
+       either side with the smallest difference */
+    int latent = ckt->CKTlatent;
+    ckt->CKTlatent = 0;
     converged = OPtran(ckt, converged);
+    ckt->CKTlatent = latent;
     if (converged == 106)
         fprintf(cp_err, "Error: Transient op failed, timestep too small\n\n");
     else if (converged != 0 && converged != prevconverged)

@@ -112,7 +112,10 @@ CKTsetOpt(CKTcircuit *ckt, JOB *anal, int opt, IFvalue *val)
         task->TSKdefaultMosAD = val->rValue;
         break;
     case OPT_BYPASS:
-        task->TSKbypass = val->iValue;
+        /* 2: latency of quiet devices (see BSIM4v5 load); the classic bypass
+           of the other device types stays off */
+        task->TSKlatent = (val->iValue == 2);
+        task->TSKbypass = (val->iValue == 2) ? 0 : val->iValue;
         break;
     case OPT_INDVERBOSITY:
         task->TSKindverbosity = val->iValue;
@@ -207,6 +210,9 @@ CKTsetOpt(CKTcircuit *ckt, JOB *anal, int opt, IFvalue *val)
         break;
     case OPT_REGENM:
         task->TSKregenM = val->rValue;
+        break;
+    case OPT_BYPVTOL:
+        task->TSKlatVtol = val->rValue;
         break;
     case OPT_TRAPRING:
         task->TSKtrapRing = val->iValue;
@@ -329,7 +335,8 @@ static IFparm OPTtbl[] = {
  { "minbreak", OPT_MINBREAK,IF_SET|IF_REAL,"Minimum time between breakpoints" },
  { "defad", OPT_DEFAD,IF_SET|IF_REAL,"Default MOSfet area of drain" },
  { "defas", OPT_DEFAS,IF_SET|IF_REAL,"Default MOSfet area of source" },
- { "bypass",OPT_BYPASS,IF_SET|IF_INTEGER,"Allow bypass of unchanging elements"},
+ { "bypass",OPT_BYPASS,IF_SET|IF_INTEGER,"Allow bypass of unchanging elements (2: charge consistent latency, BSIM4.5)"},
+ { "bypvtol", OPT_BYPVTOL, IF_SET | IF_REAL, "bypass=2: largest voltage move of a latent device" },
  { "totiter", OPT_ITERS, IF_ASK|IF_INTEGER,"Total iterations" },
  { "traniter", OPT_TRANIT, IF_ASK|IF_INTEGER ,"Transient iterations"},
  { "equations", OPT_EQNS, IF_ASK|IF_INTEGER,"Circuit Equations" },

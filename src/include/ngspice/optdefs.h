@@ -141,6 +141,7 @@ enum {
     OPT_REGENM,
     OPT_TRANROBUST,
     OPT_TRAPRING,
+    OPT_BYPVTOL,
 };
 
 #ifdef XSPICE

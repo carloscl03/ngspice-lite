@@ -61,7 +61,7 @@
 static inline double b4v5_exp0(double x) { return x == 0.0 ? 1.0 : exp(x); }
 
 #ifdef USE_OMP
-int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt, struct BSIM4v5StampVals *sv);
+#include "b4v5lat.h"
 void BSIM4v5LoadRhsMat(GENmodel *inModel, CKTcircuit *ckt);
 void BSIM4v5StampTablesInvalidate(void);
 #endif
@@ -71,6 +71,7 @@ int BSIM4v5polyDepletion(double phi, double ngate,double coxe, double Vgs, doubl
 #ifdef USE_OMP
 #include <omp.h>
 static int BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArray, int n);
+static int BSIM4v5LatSerial(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArray, int n);
 #endif
 
 int
@@ -90,10 +91,13 @@ CKTcircuit *ckt)
     if (ngpool_threads() > 1 && model->BSIM4v5InstCount >= ckt->CKTompMinInst)
         return BSIM4v5FusedLoad(model, ckt, InstArray, model->BSIM4v5InstCount);
 
+    if (ckt->CKTlatent && (ckt->CKTmode & MODETRAN))
+        return BSIM4v5LatSerial(model, ckt, InstArray, model->BSIM4v5InstCount);
+
 #pragma omp parallel for if (model->BSIM4v5InstCount >= ckt->CKTompMinInst)
     for (idx = 0; idx < model->BSIM4v5InstCount; idx++) {
         BSIM4v5instance *here = InstArray[idx];
-        int local_error = BSIM4v5LoadOMP(here, ckt, &here->BSIM4v5sv);
+        int local_error = BSIM4v5LoadOMP(here, ckt, &here->BSIM4v5sv, NULL);
         if (local_error)
             error = local_error;
     }
@@ -104,7 +108,8 @@ CKTcircuit *ckt)
 }
 
 
-int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt, struct BSIM4v5StampVals *sv) {
+int BSIM4v5LoadOMP(BSIM4v5instance *here, CKTcircuit *ckt, struct BSIM4v5StampVals *sv,
+                   const struct BSIM4v5Split *split) {
 BSIM4v5model *model = BSIM4v5modPtr(here);
 #else
 BSIM4v5model *model = (BSIM4v5model*)inModel;
@@ -270,6 +275,40 @@ for (; model != NULL; model = BSIM4v5nextModel(model))
           ByPass = 0;
 	  pParam = here->pParam;
 
+#ifdef USE_OMP
+          if (split)
+          {   /* only the stamp section, for the last evaluation (b4v5lat.c) */
+              vds = split->v0[0];
+              vgs = split->v0[1];
+              vbs = split->v0[2];
+              vges = split->v0[3];
+              vgms = split->v0[4];
+              vdbs = split->v0[5];
+              vsbs = split->v0[6];
+              vses = split->v0[7];
+              vdes = split->v0[8];
+              qdef = 0.0;
+              vbd = vbs - vds;
+              vdbd = vdbs - vds;
+              vgd = vgs - vds;
+              vgb = vgs - vbs;
+              vged = vges - vds;
+              vgmd = vgms - vds;
+              vgmb = vgms - vbs;
+              vbs_jct = (!here->BSIM4v5rbodyMod) ? vbs : vsbs;
+              vbd_jct = (!here->BSIM4v5rbodyMod) ? vbd : vdbd;
+              cdrain = here->BSIM4v5cd;
+              qgate = here->BSIM4v5qgate;
+              qbulk = here->BSIM4v5qbulk;
+              qdrn = here->BSIM4v5qdrn;
+              cgdo = here->BSIM4v5cgdo;
+              qgdo = here->BSIM4v5qgdo;
+              cgso = here->BSIM4v5cgso;
+              qgso = here->BSIM4v5qgso;
+              ByPass = 1;
+              goto line755;
+          }
+#endif
           if ((ckt->CKTmode & MODEINITSMSIG))
 	  {   vds = *(ckt->CKTstate0 + here->BSIM4v5vds);
               vgs = *(ckt->CKTstate0 + here->BSIM4v5vgs);
@@ -3816,10 +3855,12 @@ finished:
           here->BSIM4v5cgso = cgso;
           here->BSIM4v5qgso = qgso;
 
-#ifndef NOBYPASS
 line755:
-#endif
           ag0 = ckt->CKTag[0];
+#ifdef USE_OMP
+          if (split)
+              ag0 = split->ag0;
+#endif
           if (here->BSIM4v5mode > 0)
           {   if (here->BSIM4v5trnqsMod == 0)
               {   qdrn -= qgdo;
@@ -4328,6 +4369,22 @@ line860:
           cqgate = *(ckt->CKTstate0 + here->BSIM4v5cqg);
           cqbody = *(ckt->CKTstate0 + here->BSIM4v5cqb);
           cqdrn = *(ckt->CKTstate0 + here->BSIM4v5cqd);
+#ifdef USE_OMP
+          if (split)
+          {   cqgate = cqbody = cqdrn = 0.0;
+              split->cq[0] = gcggb;
+              split->cq[1] = -gcgdb;
+              split->cq[2] = -gcgsb;
+              split->cq[3] = gcdgb;
+              split->cq[4] = -(gcddb + gcdbdb);
+              split->cq[5] = -gcdsb;
+              split->cq[6] = gcdbdb;
+              split->cq[7] = gcbgb;
+              split->cq[8] = -gcbdb;
+              split->cq[9] = -gcbsb;
+              split->cq[10] = -gcsbsb;
+          }
+#endif
 
           ceqqg = cqgate - gcggb * vgb + gcgdb * vbd + gcgsb * vbs;
           ceqqd = cqdrn - gcdgb * vgb - gcdgmb * vgmb + (gcddb + gcdbdb)
@@ -4345,6 +4402,12 @@ line860:
           if (here->BSIM4v5rbodyMod)
           {   ceqqjs = *(ckt->CKTstate0 + here->BSIM4v5cqbs) + gcsbsb * vbs_jct;
               ceqqjd = *(ckt->CKTstate0 + here->BSIM4v5cqbd) + gcdbdb * vbd_jct; 
+#ifdef USE_OMP
+              if (split)
+              {   ceqqjs = gcsbsb * vbs_jct;
+                  ceqqjd = gcdbdb * vbd_jct;
+              }
+#endif
           }
 
           if (here->BSIM4v5trnqsMod)
@@ -4358,6 +4421,10 @@ line860:
                      - (gcqgb * vgb - gcqdb * vbd - gcqsb * vbs) + T0;
           }
 
+#ifdef USE_OMP
+          if (split)
+              goto line900;
+#endif
           if (ckt->CKTmode & MODEINITTRAN)
           {   *(ckt->CKTstate1 + here->BSIM4v5cqb) =
                                *(ckt->CKTstate0 + here->BSIM4v5cqb);
@@ -5045,7 +5112,7 @@ return(OK);
 #ifdef USE_OMP
 /* fork-lite: stamp the instances [lo, hi) through their *PtrRed pointers
    into the matrix and into rhs (the circuit RHS, or a private copy) */
-static void
+void
 BSIM4v5StampRange(BSIM4v5instance **InstArray, int lo, int hi, double *rhs,
                    const struct BSIM4v5StampVals *svbase)
 {
@@ -5409,6 +5476,7 @@ static struct {
 void BSIM4v5StampTablesInvalidate(void)
 {
     st.valid = 0;
+    BSIM4v5LatInvalidate();
 }
 
 static inline double **inst_ptr(BSIM4v5instance *h, int k) { return (double **)((char *)h + bsim4v5_ptr_off[k]); }
@@ -5424,6 +5492,7 @@ stamp_tables_build(BSIM4v5model *model, CKTcircuit *ckt, int T)
     free(st.targets); free(st.slots); free(st.rhs_priv); free(st.lo);
     st.targets = NULL; st.slots = NULL; st.rhs_priv = NULL; st.lo = NULL;
     st.nthreads = T; st.ninst = n; st.nshared = 0; st.valid = 1;
+    BSIM4v5LatInvalidate();
     if (T < 2) {
         /* serial: stamp through the original pointers */
         for (i = 0; i < n; i++)
@@ -5539,7 +5608,7 @@ int BSIM4v5polyDepletion(
    BSIM4v5LoadOMP, added by BSIM4v5StampRange while still in cache */
 static __thread struct BSIM4v5StampVals fz_sv[BSIM4V5_FUSE_CHUNK];
 
-struct BSIM4v5FuseJob { BSIM4v5instance **inst; CKTcircuit *ckt; int chunk; int err; };
+struct BSIM4v5FuseJob { BSIM4v5instance **inst; CKTcircuit *ckt; int chunk; int err; int latent; long full[256]; };
 
 struct BSIM4v5ReduceJob { CKTcircuit *ckt; int T; };
 
@@ -5605,6 +5674,11 @@ BSIM4v5FuseItem(int t, void *arg)
 
     memset(rhs, 0, sizeof(double) * (size_t)(st.rhs_n + 1));
     memset(st.slots + (size_t) t * st.nshared, 0, sizeof(double) * (size_t) st.nshared);
+    if (j->latent) {
+        err = BSIM4v5LatRange(j->inst, lo, hi, j->ckt, rhs, &j->full[t]);
+        if (err) j->err = err;
+        return err;
+    }
     for (i = lo; i < hi; i += j->chunk) {
         int e = i + j->chunk < hi ? i + j->chunk : hi;
         for (c = i; c < e; c++) {
@@ -5613,7 +5687,7 @@ BSIM4v5FuseItem(int t, void *arg)
                 BSIM4v5PrefetchInst(j->inst[c + 2]);
             if (c + 1 < hi)
                 BSIM4v5PrefetchStates(j->inst[c + 1], j->ckt);
-            le = BSIM4v5LoadOMP(j->inst[c], j->ckt, &fz_sv[c - i]);
+            le = BSIM4v5LoadOMP(j->inst[c], j->ckt, &fz_sv[c - i], NULL);
             if (le) err = le;
         }
         BSIM4v5StampRange(j->inst, i, e, rhs, fz_sv);
@@ -5632,12 +5706,35 @@ BSIM4v5FusedLoad(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArr
     if (!st.valid || st.nthreads != T || st.ninst != n)
         stamp_tables_build(model, ckt, T);
     job.inst = InstArray; job.ckt = ckt; job.chunk = BSIM4V5_FUSE_CHUNK; job.err = 0;
+    job.latent = ckt->CKTlatent && (ckt->CKTmode & MODETRAN) && T <= 256;
+    if (job.latent)
+        BSIM4v5LatPrepare(InstArray, n);
     ngpool_run_chunk(T, BSIM4v5FuseItem, &job, 1);
+    if (job.latent) {
+        int t;
+        for (t = 0; t < T; t++)
+            ckt->CKTlatFull += job.full[t];
+    }
     /* reduce the shared entries and the private RHS copies: each pool
        thread owns a range of entries / RHS rows, so no two threads add
        into the same location */
     rj.ckt = ckt; rj.T = T;
     ngpool_run_chunk(T, BSIM4v5ReduceItem, &rj, 1);
     return job.err;
+}
+
+/* one thread: evaluation and stamping in place, with latent devices */
+static int
+BSIM4v5LatSerial(BSIM4v5model *model, CKTcircuit *ckt, BSIM4v5instance **InstArray, int n)
+{
+    long full;
+    int err;
+
+    if (!st.valid || st.nthreads != 1 || st.ninst != n)
+        stamp_tables_build(model, ckt, 1);
+    BSIM4v5LatPrepare(InstArray, n);
+    err = BSIM4v5LatRange(InstArray, 0, n, ckt, ckt->CKTrhs, &full);
+    ckt->CKTlatFull += full;
+    return err;
 }
 #endif /* USE_OMP */
