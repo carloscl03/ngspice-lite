@@ -60,6 +60,7 @@ struct rf_ctx {
     Entry *Az, *Offx, *Udiag;
     double *Rs;
     Unit *LU;
+    const unsigned char *dirty;     /* per column of the matrix, NULL = all */
 };
 
 static void ps_free(void)
@@ -254,13 +255,14 @@ done:
     return ps.enabled ;
 }
 
-/* one column of the block, exactly as the serial loop; returns k when the
-   pivot is zero, -1 otherwise */
+/* one column of the block, exactly as the serial loop; poff is the position
+   of its first off-diagonal entry; returns k when the pivot is zero, -1
+   otherwise */
 static inline Int
-rf_col(Int k, const struct rf_ctx *c, Entry *X)
+rf_col(Int k, const struct rf_ctx *c, Entry *X, Int poff)
 {
     Int k1 = c->k1, oldcol = c->Q [k + k1], pend = c->Ap [oldcol + 1] ;
-    Int poff = c->poff0 + ps.offrel [k], p, newrow, up, ulen, llen, j, i, *Ui, *Li ;
+    Int p, newrow, up, ulen, llen, j, i, *Ui, *Li ;
     Entry *Ux, *Lx, ujk, ukk ;
     Int sing = -1 ;
 
@@ -337,7 +339,10 @@ rf_item(int b, void *arg)
     Int i, end = ps.bstart [b + 1] ;
     for (i = ps.bstart [b] ; i < end ; i++)
     {
-        Int r = rf_col (ps.order [i], j->c, X) ;
+        Int k = ps.order [i], r ;
+        if (j->c->dirty && !j->c->dirty [k + j->c->k1])
+            continue ;
+        r = rf_col (k, j->c, X, j->c->poff0 + ps.offrel [k]) ;
         if (r >= 0 && (j->sing [t] < 0 || r < j->sing [t])) j->sing [t] = r ;
     }
     return 0 ;
@@ -363,7 +368,9 @@ ps_run(const struct rf_ctx *c, KLU_common *Common, int T)
         Int k = ps.order [i], r ;
         if (first_sing >= 0 && Common->halt_if_singular && k > first_sing)
             break ;
-        r = rf_col (k, c, ps.X) ;
+        if (c->dirty && !c->dirty [k + c->k1])
+            continue ;
+        r = rf_col (k, c, ps.X, c->poff0 + ps.offrel [k]) ;
         if (r >= 0 && (first_sing < 0 || r < first_sing)) first_sing = r ;
     }
     if (first_sing >= 0)
@@ -635,7 +642,8 @@ klu_ps_solve (KLU_numeric *Numeric, Int block, Int k1, Int nk, Entry *X)
 static int
 klu_rf_par(KLU_numeric *Numeric, KLU_common *Common, Int block, Int k1, Int nk,
            Int *Ap, Int *Ai, Entry *Az, Int *Q, Int *Pinv, Int nzoff, Int *poff, Entry *Offx,
-           double *Rs, Entry *Udiag, Int *Lip, Int *Llen, Int *Uip, Int *Ulen, Unit *LU)
+           double *Rs, Entry *Udiag, Int *Lip, Int *Llen, Int *Uip, Int *Ulen, Unit *LU,
+           const unsigned char *dirty)
 {
     int T = ngpool_threads () ;
     struct rf_ctx c ;
@@ -657,6 +665,7 @@ klu_rf_par(KLU_numeric *Numeric, KLU_common *Common, Int block, Int k1, Int nk,
     c.Ap = Ap ; c.Ai = Ai ; c.Q = Q ; c.Pinv = Pinv ;
     c.Lip = Lip ; c.Llen = Llen ; c.Uip = Uip ; c.Ulen = Ulen ;
     c.Az = Az ; c.Offx = Offx ; c.Udiag = Udiag ; c.Rs = Rs ; c.LU = LU ;
+    c.dirty = dirty ;
     r = ps_run (&c, Common, T) ;
     if (r == 0) return 0 ;
     *poff += ps.offtotal ;
@@ -779,6 +788,235 @@ klu_scale_par (Int scale, Int n, Int *Ap, Int *Ai, double *Ax, double *Rs, KLU_c
     ngpool_run_n (items, sc_item, &job, 1, T) ;
     return 1 ;
 }
+
+/* fork-lite: partial refactorisation (Common->partial).
+
+   Column k of the factors is a function of column k of A, of the scale
+   factors of its rows and of the columns j of L with U(j,k) != 0.  When none
+   of them changed since the last refactorisation, the column that would be
+   computed is the one already stored, bit for bit.  The values of the last
+   call are kept; the columns with a different entry are recomputed, and then
+   those that read a recomputed column.  In a circuit with latent devices and
+   a constant time step those are few: the rest costs one comparison of the
+   matrix with its copy.
+
+   The scale factors stay those of the last complete refactorisation.  They
+   only take part in the choice of pivots, which a refactorisation does not
+   make: scaling a row here changes nothing but the rounding, and one new
+   entry in the row of a supply would otherwise renew every column that
+   touches the supply. */
+
+static struct {
+    int valid, gen ;
+    void *numeric ;
+    Int n, nz, *Ap, *Ai ;
+    Int *Dp, *Di ;            /* pivotal column j: the columns that read it */
+    Int *kcol ;               /* column of A -> pivotal column */
+    double *Ax, *Rs ;         /* values of the last call, Rs in the order of A */
+    unsigned char *dirty ;
+} pr ;
+
+static void
+pr_free (void)
+{
+    free (pr.Dp) ; free (pr.Di) ; free (pr.kcol) ; free (pr.Ax) ; free (pr.Rs) ; free (pr.dirty) ;
+    memset (&pr, 0, sizeof pr) ;
+}
+
+/* the index lists, once per numeric factorisation (it sets the pattern) */
+static int
+pr_build (Int n, Int *Ap, Int *Ai, KLU_symbolic *Symbolic, KLU_numeric *Numeric)
+{
+    Int nz = Ap [n], *Q = Symbolic->Q, *R = Symbolic->R, k, p, i, j, b, k1, nk, len, *Ui ;
+    Entry *Ux ;
+    size_t nu = 0, m = (size_t) n + 1 ;
+
+    pr_free () ;
+    /* Ulen is not set for the blocks of one column */
+    for (b = 0 ; b < Symbolic->nblocks ; b++)
+        if (R [b + 1] - R [b] > 1)
+            for (k = R [b] ; k < R [b + 1] ; k++)
+                nu += (size_t) Numeric->Ulen [k] ;
+    pr.Dp = (Int *) calloc (m, sizeof (Int)) ;
+    pr.Di = (Int *) malloc ((nu + 1) * sizeof (Int)) ;
+    pr.kcol = (Int *) malloc (m * sizeof (Int)) ;
+    pr.Ax = (double *) malloc (((size_t) nz + 1) * sizeof (double)) ;
+    pr.Rs = (double *) malloc (m * sizeof (double)) ;
+    pr.dirty = (unsigned char *) calloc (m, 1) ;
+    if (!pr.Dp || !pr.Di || !pr.kcol || !pr.Ax || !pr.Rs || !pr.dirty)
+    {
+        pr_free () ;
+        return 0 ;
+    }
+    for (k = 0 ; k < n ; k++) pr.kcol [Q [k]] = k ;
+
+    /* U by rows: who reads each column */
+    for (j = 0 ; j < 2 ; j++)
+    {
+        for (b = 0 ; b < Symbolic->nblocks ; b++)
+        {
+            k1 = R [b] ;
+            nk = R [b + 1] - k1 ;
+            if (nk == 1) continue ;
+            for (k = 0 ; k < nk ; k++)
+            {
+                Int *Uip = Numeric->Uip + k1, *Ulen = Numeric->Ulen + k1 ;
+                Unit *LU = (Unit *) Numeric->LUbx [b] ;
+                GET_POINTER (LU, Uip, Ulen, Ui, Ux, k, len) ;
+                for (p = 0 ; p < len ; p++)
+                    if (j == 0) pr.Dp [Ui [p] + k1 + 1]++ ;
+                    else pr.Di [pr.Dp [Ui [p] + k1]++] = k + k1 ;
+            }
+        }
+        if (j == 0)
+            for (i = 0 ; i < n ; i++) pr.Dp [i + 1] += pr.Dp [i] ;
+        else
+        {
+            for (i = n ; i > 0 ; i--) pr.Dp [i] = pr.Dp [i - 1] ;
+            pr.Dp [0] = 0 ;
+        }
+    }
+    (void) Ux ;
+    pr.gen = klu_rf_factor_gen ; pr.numeric = Numeric ;
+    pr.n = n ; pr.nz = nz ; pr.Ap = Ap ; pr.Ai = Ai ;
+    return 1 ;
+}
+
+static int
+pr_match (Int n, const Int *Ap, const Int *Ai, const KLU_numeric *Numeric)
+{
+    return pr.numeric == (const void *) Numeric && pr.gen == klu_rf_factor_gen &&
+        pr.n == n && pr.nz == Ap [n] && pr.Ap == Ap && pr.Ai == Ai ;
+}
+
+/* keep the values of a complete refactorisation; Rs in the order of A */
+static void
+pr_store (Int n, Int *Ap, Int *Ai, const double *Ax, const double *Rs,
+          KLU_symbolic *Symbolic, KLU_numeric *Numeric)
+{
+    if (!pr_match (n, Ap, Ai, Numeric) && !pr_build (n, Ap, Ai, Symbolic, Numeric))
+        return ;
+    memcpy (pr.Ax, Ax, (size_t) pr.nz * sizeof (double)) ;
+    memcpy (pr.Rs, Rs, (size_t) n * sizeof (double)) ;
+    pr.valid = 1 ;
+}
+
+static inline int
+differ (double a, double b)
+{
+    return memcmp (&a, &b, sizeof (double)) != 0 ;
+}
+
+/* 1 = factors updated, 0 = do a complete refactorisation */
+static int
+pr_run (Int n, Int *Ap, Int *Ai, const double *Ax, KLU_symbolic *Symbolic,
+        KLU_numeric *Numeric, KLU_common *Common)
+{
+    Int *Q = Symbolic->Q, *R = Symbolic->R, *Pinv = Numeric->Pinv, *Offp = Numeric->Offp ;
+    Int nzoff = Symbolic->nzoff, b, col, k, k1, nk, p, i ;
+    Entry *Offx = (Entry *) Numeric->Offx, *Udiag = (Entry *) Numeric->Udiag ;
+    Entry *X = (Entry *) Numeric->Xwork ;
+    unsigned char *dirty = pr.dirty ;
+    int T = ngpool_threads () ;
+
+    pr.valid = 0 ;
+
+    /* what changed in A */
+    for (col = 0 ; col < n ; col++)
+    {
+        Int pend = Ap [col + 1] ;
+        int d = 0 ;
+        for (p = Ap [col] ; p < pend ; p++)
+            if (differ (Ax [p], pr.Ax [p]))
+            {
+                pr.Ax [p] = Ax [p] ;
+                d = 1 ;
+            }
+        if (d)
+            dirty [pr.kcol [col]] = 1 ;
+    }
+
+    for (k = 0 ; k < Symbolic->maxblock ; k++)
+        CLEAR (X [k]) ;
+
+    for (b = 0 ; b < Symbolic->nblocks ; b++)
+    {
+        k1 = R [b] ;
+        nk = R [b + 1] - k1 ;
+        if (nk == 1)
+        {
+            Int poff = Offp [k1], pend ;
+            Entry s ;
+            if (!dirty [k1]) continue ;
+            dirty [k1] = 0 ;
+            col = Q [k1] ;
+            pend = Ap [col + 1] ;
+            CLEAR (s) ;
+            for (p = Ap [col] ; p < pend ; p++)
+            {
+                i = Ai [p] ;
+                if (Pinv [i] - k1 < 0 && poff < nzoff)
+                {
+                    SCALE_DIV_ASSIGN (Offx [poff], Ax [p], pr.Rs [i]) ;
+                    poff++ ;
+                }
+                else
+                    SCALE_DIV_ASSIGN (s, Ax [p], pr.Rs [i]) ;
+            }
+            Udiag [k1] = s ;
+        }
+        else
+        {
+            struct rf_ctx c ;
+            c.k1 = k1 ; c.nzoff = nzoff ; c.poff0 = Offp [k1] ;
+            c.Ap = Ap ; c.Ai = Ai ; c.Q = Q ; c.Pinv = Pinv ;
+            c.Lip = Numeric->Lip + k1 ; c.Llen = Numeric->Llen + k1 ;
+            c.Uip = Numeric->Uip + k1 ; c.Ulen = Numeric->Ulen + k1 ;
+            c.Az = (Entry *) Ax ; c.Offx = Offx ; c.Udiag = Udiag ; c.Rs = pr.Rs ;
+            c.LU = (Unit *) Numeric->LUbx [b] ; c.dirty = dirty ;
+
+            if (T >= 2 && nk >= KLU_PAR_MINCOLS)
+            {
+                /* mark first: the threads pay off when much is to be done */
+                Int count = 0, poff = Offp [k1] ;
+                for (k = k1 ; k < k1 + nk ; k++)
+                    if (dirty [k])
+                    {
+                        count++ ;
+                        for (p = pr.Dp [k] ; p < pr.Dp [k + 1] ; p++)
+                            dirty [pr.Di [p]] = 1 ;
+                    }
+                if (count > nk / 4 &&
+                    klu_rf_par (Numeric, Common, b, k1, nk, Ap, Ai, c.Az, Q, Pinv, nzoff, &poff, Offx,
+                                pr.Rs, Udiag, c.Lip, c.Llen, c.Uip, c.Ulen, c.LU, dirty))
+                {
+                    memset (dirty + k1, 0, (size_t) nk) ;
+                    if (Common->status == KLU_SINGULAR)
+                        goto redo ;
+                    continue ;
+                }
+            }
+            for (k = 0 ; k < nk ; k++)
+            {
+                if (!dirty [k + k1]) continue ;
+                dirty [k + k1] = 0 ;
+                if (rf_col (k, &c, X, Offp [k + k1]) >= 0)
+                    goto redo ;
+                for (p = pr.Dp [k + k1] ; p < pr.Dp [k + k1 + 1] ; p++)
+                    dirty [pr.Di [p]] = 1 ;
+            }
+        }
+    }
+    pr.valid = 1 ;
+    return 1 ;
+
+redo:       /* a zero pivot: let the complete loop report it */
+    memset (dirty, 0, (size_t) n) ;
+    Common->status = KLU_OK ;
+    Common->numerical_rank = EMPTY ;
+    Common->singular_col = EMPTY ;
+    return 0 ;
+}
 #endif
 
 Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
@@ -880,6 +1118,15 @@ Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
     Udiag = Numeric->Udiag ;
     nzoff = Symbolic->nzoff ;
 
+#ifndef COMPLEX
+    if (Common->partial && scale > 0 && pr.valid && pr_match (n, Ap, Ai, Numeric) &&
+        pr_run (n, Ap, Ai, Ax, Symbolic, Numeric, Common))
+    {
+        return (TRUE) ;
+    }
+    pr.valid = 0 ;
+#endif
+
     /* ---------------------------------------------------------------------- */
     /* check the input matrix compute the row scale factors, Rs */
     /* ---------------------------------------------------------------------- */
@@ -978,7 +1225,7 @@ Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
                 LU = LUbx [block] ;
 #ifndef COMPLEX
                 if (klu_rf_par (Numeric, Common, block, k1, nk, Ap, Ai, Az, Q, Pinv, nzoff, &poff, Offx,
-                                scale > 0 ? Rs : NULL, Udiag, Lip, Llen, Uip, Ulen, LU))
+                                scale > 0 ? Rs : NULL, Udiag, Lip, Llen, Uip, Ulen, LU, NULL))
                 {
                     if (Common->status == KLU_SINGULAR && Common->halt_if_singular)
                         return (FALSE) ;
@@ -1128,7 +1375,7 @@ Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
                 LU = LUbx [block] ;
 #ifndef COMPLEX
                 if (klu_rf_par (Numeric, Common, block, k1, nk, Ap, Ai, Az, Q, Pinv, nzoff, &poff, Offx,
-                                scale > 0 ? Rs : NULL, Udiag, Lip, Llen, Uip, Ulen, LU))
+                                scale > 0 ? Rs : NULL, Udiag, Lip, Llen, Uip, Ulen, LU, NULL))
                 {
                     if (Common->status == KLU_SINGULAR && Common->halt_if_singular)
                         return (FALSE) ;
@@ -1223,6 +1470,10 @@ Int KLU_refactor        /* returns TRUE if successful, FALSE otherwise */
 
     if (scale > 0)
     {
+#ifndef COMPLEX
+        if (Common->partial && Common->status == KLU_OK)
+            pr_store (n, Ap, Ai, Ax, Rs, Symbolic, Numeric) ;
+#endif
         for (k = 0 ; k < n ; k++)
         {
             REAL (X [k]) = Rs [Pnum [k]] ;

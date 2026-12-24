@@ -211,6 +211,9 @@ typedef struct klu_common_struct
     size_t memusage ;   /* current memory usage, in bytes */
     size_t mempeak ;    /* peak memory usage, in bytes */
 
+    int partial ;       /* fork-lite: 1 = klu_refactor only recomputes the columns
+                         * that changed since its last call; default 0 */
+
 } klu_common ;
 
 typedef struct klu_l_common_struct /* 64-bit version (otherwise same as above)*/
@@ -230,6 +233,7 @@ typedef struct klu_l_common_struct /* 64-bit version (otherwise same as above)*/
         noffdiag ;
     double flops, rcond, condest, rgrowth, work ;
     size_t memusage, mempeak ;
+    int partial ;
 
 } klu_l_common ;
 
