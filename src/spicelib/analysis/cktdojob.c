@@ -122,8 +122,11 @@ CKTdoJob(CKTcircuit* ckt, int reset, TSKtask* task)
     ckt->CKTregenLimit = task->TSKregenLimit;
     ckt->CKTregenM = task->TSKregenM;
     ckt->CKTtrapRing = task->TSKtrapRing;
-    ckt->CKTlatent = task->TSKlatent && task->TSKlatVtol > 0;
-    ckt->CKTlatVtol = task->TSKlatVtol;
+    ckt->CKTlatent = task->TSKlatent;
+    /* the error of a latent device goes with the square of the voltage move:
+       0.1 mV at the default reltol, less when reltol is tightened */
+    ckt->CKTlatVtol = task->TSKlatVtol > 0 ? task->TSKlatVtol :
+        1e-4 * MIN(1.0, sqrt(task->TSKreltol / 1e-3));
 
     /* Preset 'tranrobust': gear integration (its truncation estimate tracks
        the actual local error, the trapezoidal one misses the error of fast

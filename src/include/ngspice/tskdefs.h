@@ -58,7 +58,7 @@ struct TSKtask {
     double TSKregenM;             /* growth threshold of the regeneration limit (0: by method) */
     int TSKtrapRing;              /* trapezoidal ringing damping (default on) */
     int TSKlatent;                /* bypass=2: charge consistent latency of quiet devices */
-    double TSKlatVtol;            /* bypvtol: largest voltage move of a latent device */
+    double TSKlatVtol;            /* bypvtol: largest voltage move of a latent device, 0: from reltol */
     double TSKgmin;
     double TSKgshunt;   /* shunt conductance (CKTdiagGmin) */
     double TSKcshunt;   /* shunt capacitor to ground */
